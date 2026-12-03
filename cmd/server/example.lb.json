@@ -1,0 +1,36 @@
+{
+  "pools": [
+    {
+      "name": "web",
+      "healthCheck": { "type": "http", "path": "/health", "intervalMs": 2000, "timeoutMs": 1000, "fall": 3, "rise": 2 },
+      "backends": [ { "address": "127.0.0.1:9001" }, { "address": "127.0.0.1:9002" } ]
+    },
+    {
+      "name": "api",
+      "healthCheck": { "type": "http", "path": "/health" },
+      "backends": [ { "address": "127.0.0.1:9101" } ]
+    },
+    {
+      "name": "db",
+      "healthCheck": { "type": "tcp" },
+      "backends": [ { "address": "127.0.0.1:5432" }, { "address": "127.0.0.1:5433" } ]
+    }
+  ],
+  "listeners": [
+    {
+      "name": "http",
+      "mode": "l7",
+      "address": ":8000",
+      "routes": [
+        { "host": "", "pathPrefix": "/", "pool": "web" },
+        { "host": "", "pathPrefix": "/api/", "pool": "api" }
+      ]
+    },
+    {
+      "name": "tcp-db",
+      "mode": "l4",
+      "address": ":15432",
+      "pool": "db"
+    }
+  ]
+}

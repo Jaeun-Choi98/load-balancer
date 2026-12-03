@@ -1,0 +1,8 @@
+cmd/server/env.ini
+cmd/server/lb.json
+cmd/server/log/
+cmd/server/script/
+cmd/server/server
+*.crt
+*.key
+*.pem
