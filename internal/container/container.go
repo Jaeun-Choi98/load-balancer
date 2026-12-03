@@ -5,7 +5,6 @@ import (
 
 	"load-balancer/internal/config"
 	"load-balancer/internal/event"
-	"load-balancer/internal/service"
 	haservice "load-balancer/internal/service/ha-service"
 	lbservice "load-balancer/internal/service/lb-service"
 	rest "load-balancer/internal/transport/http-rest"
@@ -46,10 +45,7 @@ func NewContainer(config *config.Configuration) error {
 		return err
 	}
 
-	// HA 역할이 바뀌면 데이터 플레인을 켜고 끈다
-	haService, err := haservice.NewHAService(config, func(role service.Role) {
-		lbService.SetActive(role == service.RoleActive)
-	})
+	haService, err := haservice.NewHAService(config, lbService)
 	if err != nil {
 		eb.Close()
 		return err

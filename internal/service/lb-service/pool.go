@@ -95,6 +95,8 @@ func (p *pool) pick() (*backend, bool) {
 	return healthy[(p.rr.Add(1)-1)%uint64(len(healthy))], true
 }
 
+// startHealthCheck 는 IntervalMs 마다 모든 백엔드를 동시에 검사(check)하고
+// 결과를 반영(updateHealth)한다. 첫 검사는 즉시 실행한다.
 func (p *pool) startHealthCheck() {
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
@@ -104,7 +106,19 @@ func (p *pool) startHealthCheck() {
 		ticker := time.NewTicker(time.Duration(p.hc.IntervalMs) * time.Millisecond)
 		defer ticker.Stop()
 		for {
-			p.checkAll(ctx)
+			var wg sync.WaitGroup
+			for _, b := range p.backends {
+				wg.Add(1)
+				go func(b *backend) {
+					defer wg.Done()
+					err := p.check(ctx, b.addr)
+					if ctx.Err() == nil { // 중지 중에 끝난 검사는 반영하지 않는다
+						p.updateHealth(b, err)
+					}
+				}(b)
+			}
+			wg.Wait()
+
 			select {
 			case <-ctx.Done():
 				return
@@ -120,22 +134,6 @@ func (p *pool) stopHealthCheck() {
 	}
 	p.wg.Wait()
 	p.client.CloseIdleConnections()
-}
-
-func (p *pool) checkAll(ctx context.Context) {
-	var wg sync.WaitGroup
-	for _, b := range p.backends {
-		wg.Add(1)
-		go func(b *backend) {
-			defer wg.Done()
-			err := p.check(ctx, b.addr)
-			if ctx.Err() != nil {
-				return
-			}
-			p.apply(b, err)
-		}(b)
-	}
-	wg.Wait()
 }
 
 func (p *pool) check(ctx context.Context, addr string) error {
@@ -163,8 +161,8 @@ func (p *pool) check(ctx context.Context, addr string) error {
 	return conn.Close()
 }
 
-// apply 는 검사 결과를 rise/fall 기준으로 반영하고, 상태가 바뀌면 로그와 SSE 이벤트를 남긴다.
-func (p *pool) apply(b *backend, err error) {
+// updateHealth 는 검사 결과를 rise/fall 기준으로 반영하고, 상태가 바뀌면 로그와 SSE 이벤트를 남긴다.
+func (p *pool) updateHealth(b *backend, err error) {
 	b.mu.Lock()
 	b.lastCheck = time.Now()
 	b.lastErr = ""

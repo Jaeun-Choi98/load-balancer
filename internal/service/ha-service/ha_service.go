@@ -14,6 +14,7 @@ import (
 	"load-balancer/internal/config"
 	"load-balancer/internal/event"
 	"load-balancer/internal/service"
+	lbservice "load-balancer/internal/service/lb-service"
 
 	"github.com/Jaeun-Choi98/modules/eventbus"
 	"github.com/Jaeun-Choi98/modules/logger"
@@ -32,6 +33,7 @@ import (
  *  4. 둘 다 Standby 면 우선순위가 높은 쪽이 Active
  * 우선순위가 같으면 노드ID 가 사전순으로 앞선 쪽이 높다.
  *
+ * 역할 전환은 transition() 한 곳에서 처리한다.
  * Active 전환: VIP 추가(+GARP) → 데이터 플레인 시작
  * Standby 전환: 데이터 플레인 중지 → VIP 제거
  * 정상 종료 시 우선순위 0 의 Standby 하트비트를 보내 상대가 즉시 Active 가 되게 한다.
@@ -56,7 +58,7 @@ type peerInfo struct {
 
 type HAService struct {
 	cfg      *config.Configuration
-	onRole   func(service.Role)
+	lb       *lbservice.LBService
 	priority int
 	peerAddr *net.UDPAddr
 	vipIP    string
@@ -76,12 +78,12 @@ type HAService struct {
 	peer      peerInfo
 }
 
-// NewHAService 의 onRole 은 역할이 바뀔 때 HA 고루틴에서 순서대로 호출된다.
-func NewHAService(cfg *config.Configuration, onRole func(service.Role)) (*HAService, error) {
+// NewHAService 는 역할이 바뀔 때 lb 의 데이터 플레인을 켜고 끈다.
+func NewHAService(cfg *config.Configuration, lb *lbservice.LBService) (*HAService, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &HAService{
 		cfg:      cfg,
-		onRole:   onRole,
+		lb:       lb,
 		priority: min(max(cfg.Priority, 1), 255),
 		ctx:      ctx,
 		cancel:   cancel,
@@ -138,7 +140,7 @@ func (h *HAService) Start() {
 	}
 
 	// 비정상 종료 후 남아 있을 수 있는 VIP 를 정리하고 Standby 로 시작한다
-	h.vipDown()
+	h.setVIP(false)
 
 	ep, err := udpnet.NewEndpoint(h.ctx, udpnet.Config{LocalAddr: h.cfg.HABind})
 	if err != nil {
@@ -247,11 +249,11 @@ func (h *HAService) evaluate() {
 func (h *HAService) transition(to service.Role, reason string) {
 	logger.Warnf("[HA] role change: %s -> %s (%s)", h.currentRole(), to, reason)
 	if to == service.RoleActive {
-		h.vipUp()
-		h.onRole(to)
+		h.setVIP(true)       // 1. VIP 를 가져오고
+		h.lb.SetActive(true) // 2. L4/L7 리스너를 연다
 	} else {
-		h.onRole(to)
-		h.vipDown()
+		h.lb.SetActive(false) // 1. 리스너를 닫고 (기존 연결은 DRAIN_TIMEOUT 까지 대기)
+		h.setVIP(false)       // 2. VIP 를 내려놓는다
 	}
 
 	now := time.Now()
@@ -310,43 +312,37 @@ func (h *HAService) handlePacket(data []byte, src *net.UDPAddr) {
 	h.mu.Unlock()
 }
 
-func (h *HAService) vipUp() {
+// setVIP 는 VIP 를 인터페이스에 추가(up=true, 이어서 GARP 전송)하거나 제거한다.
+// VIP 설정이 없으면 아무것도 하지 않는다.
+func (h *HAService) setVIP(up bool) {
 	if h.exec == nil {
 		return
 	}
-	// arping 이 없으면 GARP 는 생략한다 (스위치 ARP 캐시 갱신이 늦어질 수 있음)
-	script := fmt.Sprintf(`ip addr replace %s dev %s || exit 1
+
+	name, script := "vip_down.sh", fmt.Sprintf(`if ip -o addr show dev %s | grep -q " %s "; then
+  ip addr del %s dev %s || exit 1
+fi
+`, h.cfg.VIPIface, h.cfg.VIP, h.cfg.VIP, h.cfg.VIPIface)
+	if up {
+		// arping 이 없으면 GARP 는 생략한다 (스위치 ARP 캐시 갱신이 늦어질 수 있음)
+		name, script = "vip_up.sh", fmt.Sprintf(`ip addr replace %s dev %s || exit 1
 if command -v arping >/dev/null 2>&1; then
   arping -q -U -c 3 -I %s %s || true
 fi
 `, h.cfg.VIP, h.cfg.VIPIface, h.cfg.VIPIface, h.vipIP)
-	h.runScript("vip_up.sh", script)
-}
-
-func (h *HAService) vipDown() {
-	if h.exec == nil {
-		return
 	}
-	script := fmt.Sprintf(`if ip -o addr show dev %s | grep -q " %s "; then
-  ip addr del %s dev %s || exit 1
-fi
-`, h.cfg.VIPIface, h.cfg.VIP, h.cfg.VIP, h.cfg.VIPIface)
-	h.runScript("vip_down.sh", script)
-}
 
-func (h *HAService) runScript(name, content string) {
 	ctx, cancel := context.WithTimeout(context.Background(), scriptTimeout)
 	defer cancel()
-	res, err := h.exec.Execute(ctx, h.cfg.ScriptShell, name, content, true)
-	if err != nil {
+	res, err := h.exec.Execute(ctx, h.cfg.ScriptShell, name, script, true)
+	switch {
+	case err != nil:
 		logger.Errorf("[HA] %s failed: %v", name, err)
-		return
-	}
-	if res.ExitCode != 0 {
+	case res.ExitCode != 0:
 		logger.Errorf("[HA] %s exit %d: %s", name, res.ExitCode, strings.Join(res.Stderr, " "))
-		return
+	default:
+		logger.Infof("[HA] %s done (vip=%s dev=%s)", name, h.cfg.VIP, h.cfg.VIPIface)
 	}
-	logger.Infof("[HA] %s done (vip=%s dev=%s)", name, h.cfg.VIP, h.cfg.VIPIface)
 }
 
 func (h *HAService) Status() *service.HAStatus {
