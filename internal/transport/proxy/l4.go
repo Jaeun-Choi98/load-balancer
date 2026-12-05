@@ -86,6 +86,8 @@ func pipe(a, b net.Conn) {
 	var wg sync.WaitGroup
 	cp := func(dst, src net.Conn) {
 		defer wg.Done()
+		// 필요시 타임아웃 살장, 데드락 방지
+		// src.SetDeadline(time.Now().Add(10 * time.Second))
 		io.Copy(dst, src)
 		if tc, ok := dst.(*net.TCPConn); ok {
 			tc.CloseWrite()
