@@ -37,18 +37,29 @@ Go(Gin)로 만든 L4/L7 로드 밸런서입니다. 두 대의 LB 노드를 activ
 
 ## 빌드
 
-개발 PC(인터넷 연결)에서 빌드한 뒤 결과물을 폐쇄망 서버로 옮깁니다.
+GUI 빌드 결과물(`build/`)은 저장소에 포함되어 있습니다. 서버에서는 Go 빌드만 하면 되고 Node.js 는 필요 없습니다.
 
 ```sh
-# 1. GUI 빌드 → cmd/server/build/ 에 생성
-cd web
-npm install
-npm run build
-
-# 2. 서버 빌드 → cmd/server/server
-cd ..
 go build -o cmd/server/server ./cmd/server
 ```
+
+### GUI 를 수정한 경우
+
+`web/` 의 소스를 바꿨다면 Node.js 가 있는 PC 에서 다시 빌드하고 `cmd/server/build/` 를 함께 커밋합니다.
+
+- Node.js **20.19 이상** (22 LTS 권장)이 필요합니다. Ubuntu 20.04 기본 패키지(`apt install nodejs`)는 v10 이라 빌드되지 않습니다.
+- `node_modules` 는 OS 마다 다르므로(TypeScript 7 이 OS 별 실행 파일을 설치) 다른 PC 에서 복사하지 말고 빌드할 PC 에서 `npm install` 합니다.
+
+```sh
+cd web
+npm install
+npm run build        # 타입 검사 후 cmd/server/build/ 에 생성
+cd ..
+git add cmd/server/build web
+git commit
+```
+
+### 배포 파일
 
 배포할 때는 이 폴더(`cmd/server/`)에서 아래 파일을 함께 옮깁니다.
 
@@ -167,6 +178,8 @@ curl -b jar http://127.0.0.1:8080/api/status
 ```
 
 ## GUI 개발
+
+Node.js 20.19 이상이 필요합니다.
 
 ```sh
 cd web
