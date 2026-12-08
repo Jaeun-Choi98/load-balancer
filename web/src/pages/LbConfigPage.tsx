@@ -186,10 +186,57 @@ export function LbConfigPage({ status }: { status: Status | null }) {
                 <NumField id={`${id}-timeout`} label="타임아웃(ms)" value={hc.timeoutMs} onChange={(v) => setHc((h) => (h.timeoutMs = v))} />
                 <NumField id={`${id}-fall`} label="fall" title="연속 실패 횟수만큼 실패하면 down" value={hc.fall} onChange={(v) => setHc((h) => (h.fall = v))} />
                 <NumField id={`${id}-rise`} label="rise" title="연속 성공 횟수만큼 성공하면 up" value={hc.rise} onChange={(v) => setHc((h) => (h.rise = v))} />
+                <label className="cfg-check" title="LB 에서 백엔드로 HTTPS 로 요청합니다 (L7 중계, HTTP 헬스체크)">
+                  <input
+                    type="checkbox"
+                    checked={p.tls !== undefined}
+                    onChange={(e) => edit((s) => (s.pools[i].tls = e.target.checked ? {} : undefined))}
+                  />
+                  백엔드 HTTPS
+                </label>
                 <button type="button" className="btn btn-sm btn-ghost btn-danger cfg-del" onClick={() => edit((s) => s.pools.splice(i, 1))}>
                   풀 삭제
                 </button>
               </div>
+
+              {p.tls && (
+                <div className="cfg-row">
+                  <Field id={`${id}-ca`} label="CA 인증서 파일" className="w-file">
+                    <input
+                      id={`${id}-ca`}
+                      className="input input-mono"
+                      value={p.tls.caFile ?? ''}
+                      placeholder={p.tls.insecureSkipVerify ? '검증하지 않음' : '비우면 시스템 CA'}
+                      disabled={p.tls.insecureSkipVerify}
+                      onChange={(e) => edit((s) => s.pools[i].tls && (s.pools[i].tls.caFile = e.target.value || undefined))}
+                    />
+                  </Field>
+                  <Field id={`${id}-sn`} label="인증서 이름" className="w-host">
+                    <input
+                      id={`${id}-sn`}
+                      className="input input-mono"
+                      value={p.tls.serverName ?? ''}
+                      placeholder="비우면 백엔드 IP"
+                      onChange={(e) => edit((s) => s.pools[i].tls && (s.pools[i].tls.serverName = e.target.value || undefined))}
+                    />
+                  </Field>
+                  <label className="cfg-check" title="백엔드 인증서를 확인하지 않습니다. 중간자 공격을 막지 못하므로 시험용으로만 사용하세요">
+                    <input
+                      type="checkbox"
+                      checked={p.tls.insecureSkipVerify ?? false}
+                      onChange={(e) =>
+                        edit((s) => {
+                          const t = s.pools[i].tls
+                          if (!t) return
+                          t.insecureSkipVerify = e.target.checked || undefined
+                          if (e.target.checked) t.caFile = undefined
+                        })
+                      }
+                    />
+                    인증서 검증 안 함
+                  </label>
+                </div>
+              )}
 
               <div className="cfg-sub">
                 <span className="label required">백엔드 (host:port)</span>
@@ -272,13 +319,13 @@ export function LbConfigPage({ status }: { status: Status | null }) {
                   </Field>
                 )}
                 {l.mode === 'l7' && (
-                  <label className="cfg-check">
+                  <label className="cfg-check" title="클라이언트의 HTTPS 요청을 LB 인증서로 받습니다 (TLS 종료). 백엔드로 HTTPS 를 보내려면 풀의 백엔드 HTTPS 를 켭니다">
                     <input
                       type="checkbox"
                       checked={l.tls !== undefined}
                       onChange={(e) => setL((x) => (x.tls = e.target.checked ? { certFile: '', keyFile: '' } : undefined))}
                     />
-                    TLS 종료
+                    HTTPS 수신
                   </label>
                 )}
                 <button type="button" className="btn btn-sm btn-ghost btn-danger cfg-del" onClick={() => edit((s) => s.listeners.splice(i, 1))}>

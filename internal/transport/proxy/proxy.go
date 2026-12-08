@@ -48,6 +48,19 @@ func (m *Manager) Start(spec *config.LBSpec, lb service.Balancer) error {
 		}
 	}
 
+	// 풀별 백엔드 HTTPS 설정 (L7 리스너가 공유)
+	backendTLS := map[string]*tls.Config{}
+	for _, ps := range spec.Pools {
+		if ps.TLS == nil {
+			continue
+		}
+		cfg, err := ps.TLS.ClientConfig()
+		if err != nil {
+			return fmt.Errorf("pool %q: backend tls: %w", ps.Name, err)
+		}
+		backendTLS[ps.Name] = cfg
+	}
+
 	servers := make([]server, 0, len(spec.Listeners))
 	for _, ls := range spec.Listeners {
 		ln, err := net.Listen("tcp", ls.Address)
@@ -72,7 +85,7 @@ func (m *Manager) Start(spec *config.LBSpec, lb service.Balancer) error {
 					MinVersion:   tls.VersionTLS12,
 				})
 			}
-			servers = append(servers, newL7Server(ls, ln, lb, m.dialTimeout))
+			servers = append(servers, newL7Server(ls, ln, lb, m.dialTimeout, backendTLS))
 		}
 		logger.Infof("[Proxy] listen %s %s (%s)", ls.Mode, ls.Address, ls.Name)
 	}

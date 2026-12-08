@@ -2,6 +2,7 @@ package config
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +30,35 @@ type PoolSpec struct {
 	Name        string          `json:"name"`
 	HealthCheck HealthCheckSpec `json:"healthCheck"`
 	Backends    []BackendSpec   `json:"backends"`
+	TLS         *BackendTLSSpec `json:"tls,omitempty"` // 있으면 백엔드로 HTTPS 요청 (L7 중계, HTTP 헬스체크)
+}
+
+// BackendTLSSpec 은 LB 가 백엔드에 HTTPS 로 연결할 때의 인증서 검증 방법이다.
+// CAFile 이 없으면 시스템 CA 로 검증하고, InsecureSkipVerify 면 검증하지 않는다.
+type BackendTLSSpec struct {
+	CAFile             string `json:"caFile,omitempty"`     // 백엔드 인증서를 발급한 CA (PEM)
+	ServerName         string `json:"serverName,omitempty"` // 인증서 확인 이름, 비우면 백엔드 주소의 host
+	InsecureSkipVerify bool   `json:"insecureSkipVerify,omitempty"`
+}
+
+// ClientConfig 는 백엔드 연결용 tls.Config 를 만든다.
+func (t *BackendTLSSpec) ClientConfig() (*tls.Config, error) {
+	cfg := &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		ServerName:         t.ServerName,
+		InsecureSkipVerify: t.InsecureSkipVerify,
+	}
+	if t.CAFile != "" {
+		pem, err := os.ReadFile(t.CAFile)
+		if err != nil {
+			return nil, err
+		}
+		cfg.RootCAs = x509.NewCertPool()
+		if !cfg.RootCAs.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("no PEM certificate in %s", t.CAFile)
+		}
+	}
+	return cfg, nil
 }
 
 type BackendSpec struct {
@@ -129,6 +159,14 @@ func (s *LBSpec) Validate() error {
 		}
 		if err := p.HealthCheck.setDefaults(); err != nil {
 			return fmt.Errorf("pool %q: %w", p.Name, err)
+		}
+		if p.TLS != nil {
+			if p.TLS.InsecureSkipVerify && p.TLS.CAFile != "" {
+				return fmt.Errorf("pool %q: tls: caFile and insecureSkipVerify cannot be used together", p.Name)
+			}
+			if _, err := p.TLS.ClientConfig(); err != nil {
+				return fmt.Errorf("pool %q: tls: load ca: %w", p.Name, err)
+			}
 		}
 	}
 

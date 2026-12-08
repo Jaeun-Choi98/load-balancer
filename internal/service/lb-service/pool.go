@@ -38,6 +38,8 @@ type pool struct {
 	rr       atomic.Uint64
 
 	client *http.Client
+	scheme string // http 헬스체크 요청 scheme (풀에 tls 가 있으면 https)
+	tlsErr error  // tls 설정을 읽지 못하면 검사마다 이 오류로 실패시킨다
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 }
@@ -45,15 +47,24 @@ type pool struct {
 // newPool 은 old 에 같은 주소의 백엔드가 있으면 헬스 상태를 이어받는다.
 // 설정 변경 직후 첫 검사가 끝나기 전까지 정상 백엔드가 down 으로 보이는 것을 막기 위해서다.
 func newPool(spec config.PoolSpec, old *pool) *pool {
+	tr := &http.Transport{DisableKeepAlives: true}
 	p := &pool{
-		name: spec.Name,
-		hc:   spec.HealthCheck,
+		name:   spec.Name,
+		hc:     spec.HealthCheck,
+		scheme: "http",
 		client: &http.Client{
 			Timeout:   time.Duration(spec.HealthCheck.TimeoutMs) * time.Millisecond,
-			Transport: &http.Transport{DisableKeepAlives: true},
+			Transport: tr,
 			// 리다이렉트는 따라가지 않고 3xx 를 그대로 정상으로 본다
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
+	}
+	if spec.TLS != nil {
+		p.scheme = "https"
+		tr.TLSClientConfig, p.tlsErr = spec.TLS.ClientConfig()
+		if p.tlsErr != nil {
+			p.tlsErr = fmt.Errorf("backend tls: %w", p.tlsErr)
+		}
 	}
 	for _, bs := range spec.Backends {
 		b := &backend{addr: bs.Address}
@@ -139,7 +150,10 @@ func (p *pool) stopHealthCheck() {
 func (p *pool) check(ctx context.Context, addr string) error {
 	timeout := time.Duration(p.hc.TimeoutMs) * time.Millisecond
 	if p.hc.Type == config.CheckHTTP {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+p.hc.Path, nil)
+		if p.tlsErr != nil {
+			return p.tlsErr
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.scheme+"://"+addr+p.hc.Path, nil)
 		if err != nil {
 			return err
 		}

@@ -15,6 +15,14 @@ export interface PoolSpec {
   name: string
   healthCheck: HealthCheckSpec
   backends: BackendSpec[]
+  tls?: BackendTLSSpec // 있으면 백엔드로 HTTPS (L7 중계, HTTP 헬스체크)
+}
+
+// 백엔드 인증서 검증 방법. caFile 이 없으면 시스템 CA 로 검증한다.
+export interface BackendTLSSpec {
+  caFile?: string
+  serverName?: string // 비우면 백엔드 주소의 host
+  insecureSkipVerify?: boolean
 }
 
 export interface BackendSpec {

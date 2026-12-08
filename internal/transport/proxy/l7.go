@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
@@ -20,38 +21,41 @@ import (
 type recordKey struct{}
 
 // l7Server 는 Host/Path 규칙으로 풀을 고르고 HTTP 요청을 백엔드로 중계한다.
-// TLS 리스너면 여기서 복호화하고 백엔드로는 HTTP 로 보낸다.
+// 리스너에 TLS 가 있으면 클라이언트 HTTPS 를 여기서 복호화하고(Manager 가 tls.Listener 로 감쌈),
+// 풀에 TLS 가 있으면 백엔드로 HTTPS 를 보낸다. 둘은 서로 독립이다.
 type l7Server struct {
 	name   string
 	ln     net.Listener
 	srv    *http.Server
 	routes []config.RouteSpec
 	lb     service.Balancer
+	tr     *poolTransport
 	proxy  *httputil.ReverseProxy
 }
 
-func newL7Server(ls config.ListenerSpec, ln net.Listener, lb service.Balancer, dialTimeout time.Duration) *l7Server {
+func newL7Server(ls config.ListenerSpec, ln net.Listener, lb service.Balancer, dialTimeout time.Duration, backendTLS map[string]*tls.Config) *l7Server {
 	s := &l7Server{
 		name:   ls.Name,
 		ln:     ln,
 		routes: ls.Routes,
 		lb:     lb,
+		tr:     newPoolTransport(ls.Routes, backendTLS, dialTimeout),
 	}
 	errLog := logger.Default().StdLogger(logger.WARN)
 
 	s.proxy = &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			rec := pr.In.Context().Value(recordKey{}).(*service.TrafficRecord)
-			pr.SetURL(&url.URL{Scheme: "http", Host: rec.Backend})
+			scheme := "http"
+			if s.tr.isTLS(rec.Pool) {
+				scheme = "https"
+			}
+			pr.SetURL(&url.URL{Scheme: scheme, Host: rec.Backend})
 			pr.SetXForwarded()
 			pr.Out.Host = pr.In.Host // 백엔드가 원래 Host 로 가상 호스트를 구분할 수 있게 유지
 		},
-		Transport: &http.Transport{
-			DialContext:         (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext,
-			MaxIdleConnsPerHost: 64,
-			IdleConnTimeout:     90 * time.Second,
-		},
-		ErrorLog: errLog,
+		Transport: s.tr,
+		ErrorLog:  errLog,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			rec := r.Context().Value(recordKey{}).(*service.TrafficRecord)
 			rec.Error = err.Error()
@@ -169,6 +173,52 @@ func (s *l7Server) stop(ctx context.Context) {
 		logger.Warnf("[Proxy][%s] drain timeout, force close: %v", s.name, err)
 		s.srv.Close()
 	}
-	s.proxy.Transport.(*http.Transport).CloseIdleConnections()
+	s.tr.closeIdle()
 	logger.Infof("[Proxy][%s] stopped", s.name)
+}
+
+// poolTransport 는 요청의 풀에 따라 HTTP 또는 해당 풀의 HTTPS Transport 로 보낸다.
+// 풀마다 인증서 검증 설정이 달라서 HTTPS 풀은 Transport 를 따로 둔다.
+type poolTransport struct {
+	plain  *http.Transport
+	byPool map[string]*http.Transport
+}
+
+func newPoolTransport(routes []config.RouteSpec, backendTLS map[string]*tls.Config, dialTimeout time.Duration) *poolTransport {
+	newTr := func(cfg *tls.Config) *http.Transport {
+		return &http.Transport{
+			DialContext:         (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext,
+			TLSClientConfig:     cfg,
+			TLSHandshakeTimeout: dialTimeout,
+			MaxIdleConnsPerHost: 64,
+			IdleConnTimeout:     90 * time.Second,
+		}
+	}
+	t := &poolTransport{plain: newTr(nil), byPool: map[string]*http.Transport{}}
+	for _, r := range routes {
+		if cfg, ok := backendTLS[r.Pool]; ok && t.byPool[r.Pool] == nil {
+			t.byPool[r.Pool] = newTr(cfg.Clone())
+		}
+	}
+	return t
+}
+
+func (t *poolTransport) isTLS(pool string) bool {
+	_, ok := t.byPool[pool]
+	return ok
+}
+
+func (t *poolTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	rec := r.Context().Value(recordKey{}).(*service.TrafficRecord)
+	if tr, ok := t.byPool[rec.Pool]; ok {
+		return tr.RoundTrip(r)
+	}
+	return t.plain.RoundTrip(r)
+}
+
+func (t *poolTransport) closeIdle() {
+	t.plain.CloseIdleConnections()
+	for _, tr := range t.byPool {
+		tr.CloseIdleConnections()
+	}
 }

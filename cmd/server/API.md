@@ -180,6 +180,12 @@ lb.json 전체를 교체합니다. 검증 → 적용 → 파일 저장 순서로
       "name": "web",
       "healthCheck": { "type": "http", "path": "/health", "intervalMs": 2000, "timeoutMs": 1000, "fall": 3, "rise": 2 },
       "backends": [ { "address": "10.0.0.11:8080" }, { "address": "10.0.0.12:8080" } ]
+    },
+    {
+      "name": "api",
+      "healthCheck": { "type": "http", "path": "/health" },
+      "backends": [ { "address": "10.0.0.21:8443" } ],
+      "tls": { "caFile": "cert/backend-ca.crt", "serverName": "api.internal" }
     }
   ],
   "listeners": [
@@ -211,8 +217,22 @@ PoolSpec
 | `healthCheck.timeoutMs` | number | | 1000 | 검사 1회 타임아웃 |
 | `healthCheck.fall` | number | | 3 | 연속 실패 시 down |
 | `healthCheck.rise` | number | | 2 | 연속 성공 시 up |
+| `tls` | object | | 없음 | 지정하면 백엔드로 HTTPS 요청. 아래 BackendTLSSpec |
 
 숫자 값을 0 이하로 보내거나 생략하면 기본값이 됩니다. 기동 직후 첫 검사 결과는 rise/fall 없이 바로 반영합니다.
+
+BackendTLSSpec (풀의 `tls`)
+
+| 필드 | 타입 | 필수 | 설명 |
+| --- | --- | --- | --- |
+| `caFile` | string | | 백엔드 인증서를 발급한 CA 인증서(PEM) 경로, 서버 실행 폴더 기준. 비우면 시스템 CA 로 검증 |
+| `serverName` | string | | 인증서에서 확인할 이름(SNI 로도 전송). 비우면 백엔드 주소의 host(IP) |
+| `insecureSkipVerify` | boolean | | `true` 면 인증서를 검증하지 않음. `caFile` 과 함께 쓸 수 없음 |
+
+- 적용 대상: L7 리스너의 중계 요청과 `http` 헬스체크. `tcp` 헬스체크와 L4 중계는 TCP 그대로이므로 영향이 없습니다.
+- 리스너의 `tls`(클라이언트 → LB)와는 독립입니다. 둘 다 지정하면 HTTPS 로 받아 HTTPS 로 다시 보냅니다.
+- TLS 1.2 이상, 백엔드와는 HTTP/1.1 로 통신합니다.
+- 인증서 검증 실패는 헬스체크 오류(`lastError`)에 `x509: ...` 로 표시되고 해당 백엔드는 down 이 됩니다.
 
 ListenerSpec
 
@@ -222,7 +242,7 @@ ListenerSpec
 | `mode` | string | O | `l4` / `l7` |
 | `address` | string | O | 수신 주소 `ip:port`. 호스트를 비우면(`:80`) 모든 주소에서 수신. 중복 불가 |
 | `pool` | string | l4 | l4 전용. 연결을 보낼 풀. l7 은 `""` |
-| `tls` | object | | l7 전용. 지정하면 TLS 종료 (`certFile`, `keyFile` 경로, 서버 실행 폴더 기준) |
+| `tls` | object | | l7 전용. 지정하면 클라이언트 HTTPS 를 받아 복호화(TLS 종료) (`certFile`, `keyFile` 경로, 서버 실행 폴더 기준). 백엔드로의 HTTPS 는 풀의 `tls` |
 | `routes` | array | l7 | l7 전용. 1개 이상 |
 
 RouteSpec
