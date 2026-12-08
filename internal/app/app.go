@@ -16,12 +16,15 @@ import (
 	"load-balancer/internal/container"
 	"load-balancer/internal/event"
 
+	"github.com/Jaeun-Choi98/modules/eventbus"
 	"github.com/Jaeun-Choi98/modules/logger"
 )
 
 var (
 	ErrSignal = errors.New("terminated by signal")
 	ErrPanic  = errors.New("terminated by panic")
+	// ErrRestart 는 GUI 재시작 요청이다. main 은 env.ini 를 다시 읽고 바로 다시 띄운다.
+	ErrRestart = errors.New("restart requested")
 )
 
 type Application struct {
@@ -54,6 +57,12 @@ func (a *Application) safeGo(name string, fn func()) {
 
 func (a *Application) Start() {
 	a.handleSignal()
+
+	// stop 은 REST 서버 종료(진행 중인 요청 완료 대기)를 포함하므로 요청 처리 흐름 밖에서 실행한다
+	eventbus.Subscribe(event.GetEventBus(), event.TopicRestart, func(event.RestartRequest) (any, error) {
+		go a.stop(ErrRestart)
+		return nil, nil
+	})
 
 	// 헬스체크는 역할과 무관하게 항상 돈다
 	container.GetLBService().Start()

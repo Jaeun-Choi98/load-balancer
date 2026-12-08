@@ -1,0 +1,71 @@
+.flow-scroll {
+  overflow-x: auto;
+}
+
+.flow {
+  display: block;
+  font-family: var(--font-sans);
+}
+
+.flow-col {
+  font-size: var(--text-xs);
+  fill: var(--color-text-muted);
+}
+
+.flow-edge {
+  fill: none;
+  stroke: var(--color-border);
+  transition: opacity 120ms;
+}
+.flow-edge.is-active {
+  stroke: var(--color-text-muted);
+}
+.flow-edge.is-hl {
+  stroke: var(--color-text);
+}
+.flow-edge.is-faded,
+.flow-node.is-faded {
+  opacity: 0.35;
+}
+
+.flow-node rect {
+  fill: var(--color-bg);
+  stroke: var(--color-border);
+}
+.flow-node.kind-pool rect {
+  fill: var(--color-surface);
+}
+.flow-node.is-hl rect {
+  stroke: var(--color-text);
+  stroke-width: 1.5;
+}
+.flow-node.is-dim {
+  opacity: 0.5;
+}
+
+.flow-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  fill: var(--color-text);
+}
+.kind-listener .flow-title,
+.kind-route .flow-title,
+.kind-backend .flow-title {
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+
+.flow-sub {
+  font-size: var(--text-xs);
+}
+.tone-muted { fill: var(--color-text-muted); }
+.tone-danger { fill: var(--color-danger); }
+.tone-ok { fill: var(--color-success); }
+
+.flow-dot.ok { fill: var(--color-success); }
+.flow-dot.danger { fill: var(--color-danger); }
+
+.flow-badge {
+  font-size: var(--text-xs);
+  fill: var(--color-danger);
+}

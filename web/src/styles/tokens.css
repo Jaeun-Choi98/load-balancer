@@ -1,0 +1,25 @@
+:root {
+  /* 색상: 무채색 중심 + 강조색 1개 */
+  --color-bg: #ffffff;
+  --color-surface: #f7f7f8;
+  --color-border: #e4e4e7;
+  --color-text: #18181b;
+  --color-text-muted: #71717a;
+  --color-primary: #2563eb;
+  --color-success: #16a34a;
+  --color-warning: #d97706;
+  --color-danger: #dc2626;
+
+  /* 간격: 4px 단위 */
+  --space-1: 4px;  --space-2: 8px;  --space-3: 12px;
+  --space-4: 16px; --space-6: 24px; --space-8: 32px;
+
+  /* 타이포 */
+  --font-sans: "Pretendard", system-ui, -apple-system, "Malgun Gothic", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --text-xs: 12px; --text-sm: 13px; --text-md: 14px;
+  --text-lg: 16px; --text-xl: 20px; --text-2xl: 24px;
+
+  --radius: 6px;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.06);
+}

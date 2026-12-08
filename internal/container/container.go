@@ -5,6 +5,8 @@ import (
 
 	"load-balancer/internal/config"
 	"load-balancer/internal/event"
+	authservice "load-balancer/internal/service/auth-service"
+	envservice "load-balancer/internal/service/env-service"
 	haservice "load-balancer/internal/service/ha-service"
 	lbservice "load-balancer/internal/service/lb-service"
 	rest "load-balancer/internal/transport/http-rest"
@@ -53,7 +55,8 @@ func NewContainer(config *config.Configuration) error {
 
 	gin.SetMode(gin.ReleaseMode)
 	sseManager := sse.NewSessionManager[uint32, uint32]()
-	controller := controller.NewController(gin.New(), lbService, haService, sseManager, config)
+	controller := controller.NewController(gin.New(), lbService, haService,
+		authservice.NewAuthService(), envservice.NewEnvService(), sseManager, config)
 	rest := rest.NewRESTServer(*controller, config)
 
 	container = &Container{

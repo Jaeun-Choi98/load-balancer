@@ -6,3 +6,4 @@ cmd/server/server
 *.crt
 *.key
 *.pem
+web/node_modules/

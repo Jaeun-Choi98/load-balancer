@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"load-balancer/internal/config"
+	"load-balancer/internal/event"
 	"load-balancer/internal/service"
 
 	"github.com/Jaeun-Choi98/modules/logger"
@@ -25,6 +26,9 @@ type LBService struct {
 	dpErr  string
 
 	pools atomic.Pointer[map[string]*pool]
+
+	traffic     *traffic
+	stopTraffic chan struct{}
 }
 
 func NewLBService(cfg *config.Configuration, dp service.DataPlane) (*LBService, error) {
@@ -37,17 +41,18 @@ func NewLBService(cfg *config.Configuration, dp service.DataPlane) (*LBService, 
 		return nil, err
 	}
 
-	s := &LBService{cfg: cfg, dp: dp, spec: spec}
+	s := &LBService{cfg: cfg, dp: dp, spec: spec, traffic: newTraffic(), stopTraffic: make(chan struct{})}
 	pools := buildPools(spec, nil)
 	s.pools.Store(&pools)
 	return s, nil
 }
 
-// Start 는 헬스체크를 시작한다. 데이터 플레인은 SetActive(true) 에서 시작한다.
+// Start 는 헬스체크와 트래픽 집계를 시작한다. 데이터 플레인은 SetActive(true) 에서 시작한다.
 func (s *LBService) Start() {
 	for _, p := range *s.pools.Load() {
 		p.startHealthCheck()
 	}
+	go s.runTraffic(s.stopTraffic)
 }
 
 func buildPools(spec *config.LBSpec, old map[string]*pool) map[string]*pool {
@@ -93,6 +98,15 @@ func (s *LBService) Pick(poolName string) (string, func(), bool) {
 	b.active.Add(1)
 	b.total.Add(1)
 	return b.addr, func() { b.active.Add(-1) }, true
+}
+
+// Record 는 데이터 플레인이 요청(L7)/연결(L4) 하나를 처리할 때마다 호출한다.
+func (s *LBService) Record(r service.TrafficRecord) {
+	s.traffic.record(r)
+}
+
+func (s *LBService) RecentRequests() []event.TrafficRequest {
+	return s.traffic.recentRequests()
 }
 
 func (s *LBService) GetSpec() *config.LBSpec {
@@ -163,9 +177,10 @@ func (s *LBService) Status() *service.LBStatus {
 	return st
 }
 
-// Close 는 데이터 플레인과 헬스체크를 멈춘다.
+// Close 는 데이터 플레인, 헬스체크, 트래픽 집계를 멈춘다.
 func (s *LBService) Close() error {
 	s.SetActive(false)
+	close(s.stopTraffic)
 	for _, p := range *s.pools.Load() {
 		p.stopHealthCheck()
 	}

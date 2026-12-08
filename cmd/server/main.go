@@ -85,6 +85,13 @@ func Product(cfg *config.Configuration) int {
 			return 1
 		}
 
+		if errors.Is(cause, app.ErrRestart) {
+			if cfg, err = reloadConfig(); err != nil {
+				return 1
+			}
+			continue
+		}
+
 		if errors.Is(cause, app.ErrSignal) {
 			log.Printf("[Main] main process terminated by user (%v)", cause)
 			return 0
@@ -100,6 +107,12 @@ func Product(cfg *config.Configuration) int {
 
 func Test(cfg *config.Configuration) int {
 	cause, err := run(cfg)
+	for err == nil && errors.Is(cause, app.ErrRestart) {
+		if cfg, err = reloadConfig(); err != nil {
+			return 1
+		}
+		cause, err = run(cfg)
+	}
 	if err != nil {
 		log.Printf("[Main] failed to create container, err: %v", err)
 		return 1
@@ -111,6 +124,22 @@ func Test(cfg *config.Configuration) int {
 	}
 	log.Printf("[Main] main process terminated abnormally (%v)", cause)
 	return 1
+}
+
+// reloadConfig 는 GUI 재시작 요청 시 env.ini 를 다시 읽는다.
+// 로그 레벨/덤프는 새 값으로 바꾸고, 배포 모드(DEPLOY_STAGE) 변경은 프로세스를 다시 띄워야 적용된다.
+func reloadConfig() (*config.Configuration, error) {
+	cfg, err := config.NewConfiguration()
+	if err != nil {
+		log.Printf("[Main] failed to reload configuration, err: %v", err)
+		return nil, err
+	}
+	if level, err := logger.ParseLevel(cfg.LogLevel); err == nil {
+		logger.SetLevel(level)
+	}
+	logger.SetDump(cfg.LogDump)
+	logger.Infof("[Main] restart requested, configuration reloaded")
+	return cfg, nil
 }
 
 func waitRestart(d time.Duration) bool {

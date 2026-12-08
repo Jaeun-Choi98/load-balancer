@@ -19,7 +19,7 @@ type l4Server struct {
 	name        string
 	pool        string
 	ln          net.Listener
-	picker      service.Picker
+	lb          service.Balancer
 	dialTimeout time.Duration
 
 	acceptDone chan struct{}
@@ -29,12 +29,12 @@ type l4Server struct {
 	conns map[net.Conn]struct{}
 }
 
-func newL4Server(ls config.ListenerSpec, ln net.Listener, picker service.Picker, dialTimeout time.Duration) *l4Server {
+func newL4Server(ls config.ListenerSpec, ln net.Listener, lb service.Balancer, dialTimeout time.Duration) *l4Server {
 	return &l4Server{
 		name:        ls.Name,
 		pool:        ls.Pool,
 		ln:          ln,
-		picker:      picker,
+		lb:          lb,
 		dialTimeout: dialTimeout,
 		acceptDone:  make(chan struct{}),
 		conns:       make(map[net.Conn]struct{}),
@@ -63,18 +63,28 @@ func (s *l4Server) handle(client net.Conn) {
 	s.track(client)
 	defer s.untrack(client)
 
-	addr, done, ok := s.picker.Pick(s.pool)
+	// L4 는 연결 단위로 기록한다. 연결이 길 수 있으므로 백엔드 연결 결과가 나온 시점에 남긴다.
+	rec := service.TrafficRecord{Time: time.Now(), Listener: s.name, Pool: s.pool, Client: hostOf(client.RemoteAddr().String())}
+
+	addr, done, ok := s.lb.Pick(s.pool)
 	if !ok {
 		logger.Warnf("[Proxy][%s] no healthy backend in pool %q, close %s", s.name, s.pool, client.RemoteAddr())
+		rec.Error = "no healthy backend"
+		s.lb.Record(rec)
 		return
 	}
 	defer done()
+	rec.Backend = addr
 
 	upstream, err := net.DialTimeout("tcp", addr, s.dialTimeout)
+	rec.Duration = time.Since(rec.Time)
 	if err != nil {
 		logger.Warnf("[Proxy][%s] dial %s failed: %v", s.name, addr, err)
+		rec.Error = err.Error()
+		s.lb.Record(rec)
 		return
 	}
+	s.lb.Record(rec)
 	s.track(upstream)
 	defer s.untrack(upstream)
 
@@ -137,4 +147,12 @@ func (s *l4Server) stop(ctx context.Context) {
 		<-drained
 	}
 	logger.Infof("[Proxy][%s] stopped", s.name)
+}
+
+// hostOf 는 "ip:port" 에서 ip 만 꺼낸다.
+func hostOf(addr string) string {
+	if h, _, err := net.SplitHostPort(addr); err == nil {
+		return h
+	}
+	return addr
 }

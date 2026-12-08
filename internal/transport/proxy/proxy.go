@@ -37,7 +37,7 @@ func NewManager(cfg *config.Configuration) *Manager {
 }
 
 // Start 는 모든 리스너를 bind 한 뒤에 서비스를 시작한다. 하나라도 실패하면 모두 닫고 에러를 돌려준다.
-func (m *Manager) Start(spec *config.LBSpec, picker service.Picker) error {
+func (m *Manager) Start(spec *config.LBSpec, lb service.Balancer) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -59,7 +59,7 @@ func (m *Manager) Start(spec *config.LBSpec, picker service.Picker) error {
 
 		switch ls.Mode {
 		case config.ModeL4:
-			servers = append(servers, newL4Server(ls, ln, picker, m.dialTimeout))
+			servers = append(servers, newL4Server(ls, ln, lb, m.dialTimeout))
 		case config.ModeL7:
 			if ls.TLS != nil {
 				cert, err := tls.LoadX509KeyPair(ls.TLS.CertFile, ls.TLS.KeyFile)
@@ -72,7 +72,7 @@ func (m *Manager) Start(spec *config.LBSpec, picker service.Picker) error {
 					MinVersion:   tls.VersionTLS12,
 				})
 			}
-			servers = append(servers, newL7Server(ls, ln, picker, m.dialTimeout))
+			servers = append(servers, newL7Server(ls, ln, lb, m.dialTimeout))
 		}
 		logger.Infof("[Proxy] listen %s %s (%s)", ls.Mode, ls.Address, ls.Name)
 	}

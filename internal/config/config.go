@@ -60,7 +60,7 @@ type HAConfig struct {
 }
 
 func NewConfiguration() (*Configuration, error) {
-	cfgFile, err := ini.Load("env.ini")
+	cfgFile, err := ini.Load(EnvFile)
 	if err != nil {
 		logger.Infoln(err)
 		return nil, err

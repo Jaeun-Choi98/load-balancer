@@ -17,22 +17,27 @@ import (
 )
 
 type Controller struct {
-	Router     *gin.Engine
-	LBService  service.LBServiceInterface
-	HAService  service.HAServiceInterface
-	SseManager *sse.SessionManager[uint32, uint32]
-	Config     *config.Configuration
+	Router      *gin.Engine
+	LBService   service.LBServiceInterface
+	HAService   service.HAServiceInterface
+	AuthService service.AuthServiceInterface
+	EnvService  service.EnvServiceInterface
+	SseManager  *sse.SessionManager[uint32, uint32]
+	Config      *config.Configuration
 }
 
 func NewController(router *gin.Engine, lbService service.LBServiceInterface, haService service.HAServiceInterface,
+	authService service.AuthServiceInterface, envService service.EnvServiceInterface,
 	sseManager *sse.SessionManager[uint32, uint32], config *config.Configuration) *Controller {
 
 	controller := &Controller{
-		Router:     router,
-		LBService:  lbService,
-		HAService:  haService,
-		SseManager: sseManager,
-		Config:     config,
+		Router:      router,
+		LBService:   lbService,
+		HAService:   haService,
+		AuthService: authService,
+		EnvService:  envService,
+		SseManager:  sseManager,
+		Config:      config,
 	}
 	controller.RoutePath()
 	return controller
@@ -43,17 +48,27 @@ func (c *Controller) RoutePath() {
 	c.Router.Use(middleware.ErrorMiddleware())
 	c.Router.Use(middleware.NewCORSMiddleware(c.Config.Cors, true))
 
-	// 로그 레벨 / 덤프 여부 조회 및 실행 중 변경 ( 재기동 시 env.ini 값으로 복귀 )
-	// ex) curl 'host/log-config?level=debug&dump=false'
-	c.Router.GET("/log-config", c.HandleGetLogConfig)
+	// 로그인 외의 관리 API 와 SSE 는 로그인(세션 쿠키)이 필요하다
+	c.Router.POST("/api/login", c.HandleLogin)
+	auth := middleware.AuthMiddleware(c.AuthService)
 
-	api := c.Router.Group("/api")
+	// 로그 레벨 / 덤프 여부 조회 및 실행 중 변경 ( 재기동 시 env.ini 값으로 복귀 )
+	// ex) curl -b 'lb_session=<토큰>' 'host/log-config?level=debug&dump=false'
+	c.Router.GET("/log-config", auth, c.HandleGetLogConfig)
+
+	api := c.Router.Group("/api", auth)
+	api.POST("/logout", c.HandleLogout)
+	api.GET("/me", c.HandleGetMe)
 	api.GET("/status", c.HandleGetStatus)
 	api.GET("/config", c.HandleGetConfig)
 	api.PUT("/config", c.HandlePutConfig)
+	api.GET("/traffic", c.HandleGetTraffic)
+	api.GET("/env", c.HandleGetEnv)
+	api.PUT("/env", c.HandlePutEnv)
+	api.POST("/restart", c.HandleRestart)
 
-	// 실시간 상태 변경 (event: ha, backend)
-	sseConnect := c.Router.Group("/sse")
+	// 실시간 상태 변경 (event: ha, backend, traffic)
+	sseConnect := c.Router.Group("/sse", auth)
 	sseConnect.Use(middleware.SSEMiddleware())
 	sseConnect.GET("/connect", c.HandleSSEConnect)
 
