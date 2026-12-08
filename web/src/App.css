@@ -41,3 +41,8 @@
   color: var(--color-text);
   font-weight: 600;
 }
+
+.app-actions {
+  display: flex;
+  gap: var(--space-1);
+}

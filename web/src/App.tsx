@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { setUnauthorizedHandler } from './api/client'
 import { getMe, logout } from './api/lb'
+import { HelpModal } from './components/HelpModal'
 import { useLiveData } from './hooks/useLiveData'
 import { EnvPage } from './pages/EnvPage'
 import { LbConfigPage } from './pages/LbConfigPage'
@@ -23,6 +24,8 @@ type Auth = 'checking' | 'out' | 'in'
 export function App() {
   const [auth, setAuth] = useState<Auth>('checking')
   const [page, setPage] = useState<PageHash>(currentPage)
+  const [helpOpen, setHelpOpen] = useState(false)
+  const closeHelp = useCallback(() => setHelpOpen(false), [])
 
   useEffect(() => {
     setUnauthorizedHandler(() => setAuth('out'))
@@ -68,10 +71,16 @@ export function App() {
             </a>
           ))}
         </nav>
-        <button type="button" className="btn btn-sm btn-ghost" onClick={doLogout}>
-          로그아웃
-        </button>
+        <div className="app-actions">
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => setHelpOpen(true)}>
+            도움말
+          </button>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={doLogout}>
+            로그아웃
+          </button>
+        </div>
       </header>
+      {helpOpen && <HelpModal onClose={closeHelp} />}
       <main>
         {page === '#/traffic' && <TrafficPage live={live} />}
         {page === '#/lb' && <LbConfigPage status={live.status} />}

@@ -1,0 +1,427 @@
+# 관리 API 명세
+
+로드 밸런서 관리 GUI 가 사용하는 REST API 와 SSE 이벤트입니다.
+
+- 기본 주소: `http://<[REST] IP>:<[REST] PORT>` (`[REST] TLS=1` 이면 `https`)
+- 요청/응답 본문: JSON (`Content-Type: application/json`)
+- 시각 표기: `YYYY-MM-DD HH:mm:ss` (서버 로컬 시간)
+
+## 1. 공통
+
+### 1.1 응답 형식
+
+모든 REST 응답은 아래 형식입니다.
+
+```json
+{ "result": 0, "data": {} }
+```
+
+| 필드 | 타입 | 설명 |
+| --- | --- | --- |
+| `result` | number | 결과 코드 (아래 표) |
+| `data` | any | 성공 시 응답 내용. 실패 시 오류 메시지(문자열) 또는 `null` |
+
+### 1.2 결과 코드
+
+| result | 이름 | HTTP 상태 | 의미 |
+| --- | --- | --- | --- |
+| 0 | SUCCESS | 200 | 성공 |
+| 1 | FAIL | 500 | 서버 처리 실패 (설정 적용 실패, 파일 읽기 실패 등) |
+| 5 | INVALID_DATA | 400 | 요청 값이 잘못됨. `data` 에 사유 |
+| 6 | INVALID_TOKEN | 406 | 로그인 세션이 없거나 만료됨. 다시 로그인해야 함 |
+| 7 | INVALID_LOGIN | 406 | 아이디 또는 비밀번호가 틀림 |
+
+> 인증 실패의 HTTP 상태는 401 이 아니라 406 입니다 (템플릿의 `httperr.UNAUTHORIZED` 값). 클라이언트는 `result` 로 판단합니다.
+
+### 1.3 인증
+
+- `POST /api/login` 을 제외한 모든 API 와 `/sse/connect`, `/log-config` 는 로그인이 필요합니다.
+- 로그인에 성공하면 세션 쿠키가 설정되고, 이후 요청에 쿠키를 함께 보내면 됩니다.
+
+| 쿠키 | 값 | 속성 |
+| --- | --- | --- |
+| `lb_session` | HS256 JWT (`sub`: 아이디, `exp`: 만료 시각) | `HttpOnly`, `SameSite=Strict`, `Path=/`, `TLS=1` 이면 `Secure` |
+
+- 유효 시간: 12시간 (`internal/config/auth.go` 의 `SessionTTL`)
+- 서명 키는 프로세스 기동 시 무작위로 만듭니다. 프로세스를 다시 실행하면 기존 세션은 모두 무효가 됩니다. (`POST /api/restart` 로 재시작하면 유지됩니다)
+
+## 2. 인증
+
+### POST /api/login
+
+관리자 계정으로 로그인합니다. 인증 없이 호출할 수 있습니다.
+
+요청
+
+```json
+{ "id": "admin", "password": "admin" }
+```
+
+| 필드 | 타입 | 필수 | 설명 |
+| --- | --- | --- | --- |
+| `id` | string | O | 아이디 |
+| `password` | string | O | 비밀번호 (평문, 서버에서 sha256 으로 비교) |
+
+응답
+
+| HTTP | result | data |
+| --- | --- | --- |
+| 200 | 0 | `{"id": "admin"}`, `Set-Cookie: lb_session=...` |
+| 400 | 5 | `"아이디와 비밀번호를 입력해 주세요."` |
+| 406 | 7 | `"아이디 또는 비밀번호가 올바르지 않습니다."` |
+
+### POST /api/logout
+
+세션 쿠키를 지웁니다. 본문 없음.
+
+응답: `200 {"result":0,"data":null}`
+
+### GET /api/me
+
+로그인 상태를 확인합니다.
+
+응답: `200 {"result":0,"data":{"id":"admin"}}` / 세션이 없으면 `406 {"result":6,"data":null}`
+
+## 3. 상태
+
+### GET /api/status
+
+HA 역할, 상대 노드, 풀/백엔드 헬스 상태를 돌려줍니다.
+
+응답 `data`
+
+```json
+{
+  "ha": {
+    "enabled": true,
+    "nodeId": "lb1",
+    "role": "ACTIVE",
+    "priority": 150,
+    "preempt": false,
+    "vip": "10.0.0.100/24",
+    "since": "2026-12-08 13:49:38",
+    "peer": {
+      "address": "10.0.0.2:7946",
+      "reachable": true,
+      "nodeId": "lb2",
+      "role": "STANDBY",
+      "priority": 100,
+      "lastSeen": "2026-12-08 13:52:10"
+    }
+  },
+  "lb": {
+    "active": true,
+    "dataPlaneError": "",
+    "pools": [
+      {
+        "name": "web",
+        "backends": [
+          {
+            "address": "10.0.0.11:8080",
+            "healthy": true,
+            "activeConns": 3,
+            "totalConns": 1520,
+            "lastCheck": "2026-12-08 13:52:09",
+            "lastError": ""
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+| 필드 | 설명 |
+| --- | --- |
+| `ha.enabled` | `[HA] ENABLE`. false 면 단일 노드이며 `peer` 는 빈 값 |
+| `ha.role` | `ACTIVE` / `STANDBY` |
+| `ha.since` | 현재 역할이 된 시각 |
+| `ha.peer.reachable` | 상대 하트비트를 `TIMEOUT_MS` 안에 받고 있는지 |
+| `ha.peer.role` | 상대가 보낸 역할. 한 번도 받지 못했으면 `""` |
+| `ha.peer.lastSeen` | 마지막 하트비트 수신 시각. 없으면 `""` |
+| `lb.active` | 이 노드의 리스너(데이터 플레인)가 동작 중인지 |
+| `lb.dataPlaneError` | 리스너 시작 실패 사유. 정상이면 `""` |
+| `lb.pools[].backends[].activeConns` | 현재 중계 중인 연결(L7 은 처리 중인 요청) 수 |
+| `lb.pools[].backends[].totalConns` | 기동 이후 누적 연결/요청 수 (설정 변경 시 초기화) |
+| `lb.pools[].backends[].lastCheck` | 마지막 헬스체크 시각. 아직 없으면 `""` |
+
+## 4. LB 설정 (lb.json)
+
+### GET /api/config
+
+현재 적용된 lb.json 을 돌려줍니다. 비워 둔 값은 기본값이 채워진 상태입니다.
+
+응답 `data`: [LBSpec](#lbspec)
+
+### PUT /api/config
+
+lb.json 전체를 교체합니다. 검증 → 적용 → 파일 저장 순서로 처리하며 **즉시 적용**됩니다.
+
+- Active 노드면 리스너를 모두 내렸다가(기존 연결은 `DRAIN_TIMEOUT_MS` 까지 대기) 새 설정으로 다시 엽니다.
+- 새 리스너를 열지 못하면(포트 사용 중 등) 이전 설정으로 되돌리고 실패를 돌려줍니다.
+- 같은 주소의 백엔드는 헬스 상태를 이어받습니다.
+
+요청: [LBSpec](#lbspec)
+
+응답
+
+| HTTP | result | data |
+| --- | --- | --- |
+| 200 | 0 | 적용된 LBSpec (기본값이 채워짐) |
+| 400 | 5 | 검증 오류 메시지 (예: `pool "web": duplicated name`) |
+| 500 | 1 | 적용/저장 실패 메시지 (예: `apply listeners: listener "http": listen tcp :80: bind: address already in use`) |
+
+### LBSpec
+
+```json
+{
+  "pools": [
+    {
+      "name": "web",
+      "healthCheck": { "type": "http", "path": "/health", "intervalMs": 2000, "timeoutMs": 1000, "fall": 3, "rise": 2 },
+      "backends": [ { "address": "10.0.0.11:8080" }, { "address": "10.0.0.12:8080" } ]
+    }
+  ],
+  "listeners": [
+    {
+      "name": "https",
+      "mode": "l7",
+      "address": ":443",
+      "pool": "",
+      "tls": { "certFile": "cert/server.crt", "keyFile": "cert/server.key" },
+      "routes": [
+        { "host": "", "pathPrefix": "/", "pool": "web" },
+        { "host": "api.example.com", "pathPrefix": "/v1/", "pool": "api" }
+      ]
+    },
+    { "name": "db", "mode": "l4", "address": ":15432", "pool": "db" }
+  ]
+}
+```
+
+PoolSpec
+
+| 필드 | 타입 | 필수 | 기본값 | 설명 |
+| --- | --- | --- | --- | --- |
+| `name` | string | O | | 풀 이름. 중복 불가 |
+| `backends[].address` | string | O | | `host:port`. 풀 안에서 중복 불가, 1개 이상 |
+| `healthCheck.type` | string | | `tcp` | `tcp`(연결 성공) / `http`(GET, 2xx·3xx 정상) |
+| `healthCheck.path` | string | | `/` | http 검사 경로 |
+| `healthCheck.intervalMs` | number | | 2000 | 검사 주기 |
+| `healthCheck.timeoutMs` | number | | 1000 | 검사 1회 타임아웃 |
+| `healthCheck.fall` | number | | 3 | 연속 실패 시 down |
+| `healthCheck.rise` | number | | 2 | 연속 성공 시 up |
+
+숫자 값을 0 이하로 보내거나 생략하면 기본값이 됩니다. 기동 직후 첫 검사 결과는 rise/fall 없이 바로 반영합니다.
+
+ListenerSpec
+
+| 필드 | 타입 | 필수 | 설명 |
+| --- | --- | --- | --- |
+| `name` | string | O | 리스너 이름. 중복 불가 |
+| `mode` | string | O | `l4` / `l7` |
+| `address` | string | O | 수신 주소 `ip:port`. 호스트를 비우면(`:80`) 모든 주소에서 수신. 중복 불가 |
+| `pool` | string | l4 | l4 전용. 연결을 보낼 풀. l7 은 `""` |
+| `tls` | object | | l7 전용. 지정하면 TLS 종료 (`certFile`, `keyFile` 경로, 서버 실행 폴더 기준) |
+| `routes` | array | l7 | l7 전용. 1개 이상 |
+
+RouteSpec
+
+| 필드 | 타입 | 필수 | 설명 |
+| --- | --- | --- | --- |
+| `host` | string | | 일치할 Host (포트 제외, 소문자). 비우면 모든 호스트 |
+| `pathPrefix` | string | | `/` 로 시작. 비우면 `/` |
+| `pool` | string | O | 보낼 풀 |
+
+규칙 우선순위: `host` 가 지정된 규칙 → 그 안에서 `pathPrefix` 가 가장 긴 규칙. 일치하는 규칙이 없으면 `404`, 풀에 정상 백엔드가 없으면 `503`, 백엔드 연결/응답 실패는 `502` 를 클라이언트에 돌려줍니다.
+
+## 5. 트래픽
+
+### GET /api/traffic
+
+최근 요청(L4 는 연결)을 최신 것부터 최대 100건 돌려줍니다. 이후 변화는 SSE `traffic` 이벤트로 받습니다.
+
+응답 `data`
+
+```json
+{ "requests": [ /* TrafficRequest */ ] }
+```
+
+TrafficRequest
+
+| 필드 | 타입 | 설명 |
+| --- | --- | --- |
+| `time` | string | 요청(연결) 시작 시각 |
+| `listener` | string | 리스너 이름 |
+| `route` | string | 일치한 규칙 `host + pathPrefix` (예: `/api/`, `api.example.com/v1/`). L4 와 규칙 없음은 `""` |
+| `pool` | string | 풀 이름. 규칙이 없으면 `""` |
+| `backend` | string | 보낸 백엔드 `host:port`. 정상 백엔드가 없으면 `""` |
+| `client` | string | 클라이언트 IP |
+| `method` | string | HTTP 메서드. L4 는 `""` |
+| `host` | string | 요청 Host 헤더. L4 는 `""` |
+| `path` | string | 요청 경로 (쿼리 문자열 제외). L4 는 `""` |
+| `status` | number | 클라이언트에 보낸 HTTP 상태. L4 와 응답 전 끊긴 요청은 0 |
+| `error` | string | 실패 사유 (`no route`, `no healthy backend`, 백엔드 연결 오류 등). 성공은 `""` |
+| `latencyMs` | number | L7: 응답 완료까지, L4: 백엔드 연결까지 걸린 시간(ms) |
+
+## 6. 환경 설정 (env.ini)
+
+### GET /api/env
+
+현재 env.ini 파일 내용(섹션/키/주석)을 돌려줍니다.
+
+응답 `data`
+
+```json
+{
+  "sections": [
+    {
+      "name": "LB",
+      "keys": [
+        { "key": "DIAL_TIMEOUT_MS", "value": "3000", "comment": "백엔드 연결 타임아웃" }
+      ]
+    }
+  ],
+  "restartRequired": false
+}
+```
+
+| 필드 | 설명 |
+| --- | --- |
+| `sections[].keys[].comment` | 키 바로 위에 적힌 주석 (`;` 제거) |
+| `restartRequired` | 기동 이후 env.ini 파일이 바뀌어 재시작해야 적용되는 값이 있는지 |
+
+### PUT /api/env
+
+env.ini 의 값을 바꿔 저장합니다. **재시작 후 적용**됩니다.
+
+- 파일에 있는 섹션/키의 값만 바꿉니다. 섹션/키 추가·삭제는 할 수 없습니다.
+- 보낸 키만 바뀌고 나머지는 그대로 둡니다.
+- 재시작 후 기동에 실패하지 않도록 검사를 통과해야 저장합니다.
+
+요청
+
+```json
+{
+  "sections": [
+    { "name": "LB", "keys": [ { "key": "DIAL_TIMEOUT_MS", "value": "1500" } ] }
+  ]
+}
+```
+
+검사 항목
+
+| 키 | 조건 |
+| --- | --- |
+| `[REST] PORT` | 필수, 1~65535 |
+| `[REST] TLS`, `[DEPLOY_STAGE] MODE` | 0 또는 1 |
+| `[LOG] LEVEL` | DEBUG, INFO, WARN, ERROR |
+| `[LOG] DUMP`, `[HA] ENABLE`, `[HA] PREEMPT` | 0/1, true/false |
+| `[LB] DIAL_TIMEOUT_MS`, `[HA] INTERVAL_MS`, `[HA] TIMEOUT_MS` | 1 이상 숫자 |
+| `[LB] DRAIN_TIMEOUT_MS` | 0 이상 숫자 |
+| `[HA] PRIORITY` | 1~255 |
+| HA 사용 시 (`ENABLE=1`) | `PEER` 필수·주소 형식, `NODE_ID` 1~64자, `TIMEOUT_MS > INTERVAL_MS`, `VIP` 는 CIDR, `INTERFACE` 형식 |
+| 모든 값 | 줄바꿈 불가 |
+
+빈 값으로 보낸 숫자 키는 기본값을 사용합니다.
+
+응답
+
+| HTTP | result | data |
+| --- | --- | --- |
+| 200 | 0 | 저장 후의 env (GET /api/env 와 같은 형식, `restartRequired: true`) |
+| 400 | 5 | 검사 오류 메시지 (예: `[HA] TIMEOUT_MS: INTERVAL_MS 보다 커야 합니다`, `알 수 없는 키입니다: [LB] NOPE`) |
+
+### POST /api/restart
+
+응답을 보낸 뒤 서비스를 정리하고 env.ini 를 다시 읽어 다시 시작합니다. 본문 없음.
+
+- 프로세스는 유지되므로 로그인 세션도 유지됩니다.
+- 재시작하는 동안(보통 1초 이내, 처리 중인 연결이 있으면 최대 `DRAIN_TIMEOUT_MS`) 이 노드는 트래픽을 처리하지 않습니다. HA 사용 중이면 상대 노드가 Active 를 이어받습니다.
+- `[REST] IP/PORT` 를 바꿨다면 새 주소로 접속해야 합니다.
+- `[DEPLOY_STAGE] MODE` 변경은 프로세스를 다시 실행해야 적용됩니다.
+- 재시작 완료 여부는 `GET /api/me` 가 다시 성공하는지로 확인합니다.
+
+응답: `200 {"result":0,"data":null}`
+
+## 7. 로그 설정
+
+### GET /log-config
+
+로그 레벨/덤프 여부를 조회하고, 쿼리를 주면 바꿉니다. 실행 중에만 유지되며 재시작하면 env.ini 값으로 돌아갑니다.
+
+| 쿼리 | 값 | 설명 |
+| --- | --- | --- |
+| `level` | debug, info, warn, error | 로그 레벨 (대소문자 무시) |
+| `dump` | true, false | 요청/응답 덤프 |
+
+응답: `200 {"result":0,"data":{"level":"INFO","dump":false}}` / 잘못된 값이면 `400 {"result":5,"data":null}` (아무것도 바뀌지 않음)
+
+## 8. 실시간 이벤트 (SSE)
+
+### GET /sse/connect
+
+`text/event-stream` 으로 이벤트를 계속 보냅니다. 로그인 쿠키가 필요하며, 세션이 없으면 `406` 으로 응답하고 연결을 닫습니다.
+
+```
+event: traffic
+data: {"time":"2026-12-08 13:50:05","flows":[...],"conns":[...],"requests":[...]}
+```
+
+`data` 는 한 줄 JSON 입니다. 연결 직후 오는 `connect` 이벤트는 연결 확인용이며 `data` 가 JSON 이 아니므로 무시합니다.
+
+| 이벤트 | 시점 | data |
+| --- | --- | --- |
+| `connect` | 연결 직후 1회 | 연결 확인 (JSON 아님) |
+| `traffic` | 1초마다 | TrafficState |
+| `ha` | 이 노드의 역할이 바뀔 때 | HAState |
+| `backend` | 백엔드 헬스 상태가 바뀔 때 (기동 후 첫 검사 포함) | BackendState |
+
+TrafficState
+
+| 필드 | 설명 |
+| --- | --- |
+| `time` | 집계 시각 |
+| `flows[]` | 지난 1초 동안 경로별 요청(L4 는 새 연결) 수. 요청이 없던 경로는 빠짐 |
+| `flows[].listener`, `route`, `pool`, `backend` | 경로 (TrafficRequest 와 같은 의미, 실패한 단계 이후는 `""`) |
+| `flows[].count` | 요청 수 |
+| `flows[].errors` | 그중 실패 또는 5xx 응답 수 |
+| `conns[]` | 백엔드별 현재 연결 수 `{pool, address, active}` |
+| `requests[]` | 지난 1초 동안의 요청, 최신 것부터 최대 20건 (TrafficRequest) |
+
+HAState
+
+```json
+{ "nodeId": "lb1", "role": "ACTIVE", "reason": "peer heartbeat timeout", "time": "2026-12-08 13:52:10" }
+```
+
+`reason` 값: `peer heartbeat timeout`, `both active, peer has higher priority`, `preempt`, `peer is standby and has lower priority`, `ha disabled (single node)`, `shutdown`
+
+BackendState
+
+```json
+{ "pool": "web", "address": "10.0.0.11:8080", "healthy": false, "error": "dial tcp 10.0.0.11:8080: connect: connection refused", "time": "2026-12-08 13:52:10" }
+```
+
+## 9. 예시 (curl)
+
+```sh
+# 로그인 (쿠키를 jar 파일에 저장)
+curl -c jar -X POST -H 'Content-Type: application/json' \
+  -d '{"id":"admin","password":"admin"}' http://127.0.0.1:8080/api/login
+
+# 상태 조회
+curl -b jar http://127.0.0.1:8080/api/status
+
+# 백엔드 추가 (설정 전체를 받아 수정한 뒤 PUT)
+curl -b jar http://127.0.0.1:8080/api/config | jq '.data | .pools[0].backends += [{"address":"10.0.0.13:8080"}]' > new.json
+curl -b jar -X PUT -H 'Content-Type: application/json' -d @new.json http://127.0.0.1:8080/api/config
+
+# env.ini 값 변경 후 재시작
+curl -b jar -X PUT -H 'Content-Type: application/json' \
+  -d '{"sections":[{"name":"LOG","keys":[{"key":"LEVEL","value":"DEBUG"}]}]}' http://127.0.0.1:8080/api/env
+curl -b jar -X POST http://127.0.0.1:8080/api/restart
+
+# 실시간 이벤트
+curl -N -b jar http://127.0.0.1:8080/sse/connect
+```

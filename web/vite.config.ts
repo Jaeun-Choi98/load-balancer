@@ -15,6 +15,8 @@ export default defineConfig({
   },
   server: {
     port: 3000,
+    // 도움말이 ../cmd/server/README.md 를 불러오므로 상위 폴더 접근을 허용한다
+    fs: { allow: ['..'] },
     proxy: {
       '/api': api,
       '/sse': api,
