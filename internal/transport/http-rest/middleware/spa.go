@@ -76,6 +76,14 @@ func SpaHandlerRoot(staticPath, indexPath string) gin.HandlerFunc {
 			}
 		}
 
+		// 빌드 결과물의 assets/ 파일은 이름에 내용 해시가 있어 바뀌면 이름도 바뀌므로 오래 캐시한다.
+		// index.html 등 나머지는 매번 서버에 확인(변경 없으면 304)해서 새 배포가 바로 반영되게 한다.
+		if strings.HasPrefix(url, "/assets/") {
+			c.Header("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			c.Header("Cache-Control", "no-cache")
+		}
+
 		http.FileServer(http.Dir(staticPath)).ServeHTTP(c.Writer, c.Request)
 	}
 }
