@@ -35,8 +35,10 @@ import (
  *
  * 역할 전환은 transition() 한 곳에서 처리한다.
  * Active 전환: VIP 추가(+GARP) → 데이터 플레인 시작
- * Standby 전환: 데이터 플레인 중지 → VIP 제거
- * 정상 종료 시 우선순위 0 의 Standby 하트비트를 보내 상대가 즉시 Active 가 되게 한다.
+ * Standby 전환: VIP 제거 → 상대에게 Standby 하트비트 → 데이터 플레인 중지(drain)
+ *   VIP 를 먼저 내려놓아야 drain 중에 상대가 VIP 를 가져가도 두 노드가 동시에 VIP 를 갖지 않고,
+ *   drain 전에 알려야 상대가 DRAIN_TIMEOUT 을 기다리지 않고 바로 Active 가 된다.
+ * 정상 종료 시에는 우선순위 0 으로 알려 상대가 우선순위와 관계없이 즉시 Active 가 되게 한다.
  */
 
 var (
@@ -189,7 +191,7 @@ func (h *HAService) Start() {
 	}
 }
 
-// Shutdown 은 HA 루프를 멈추고 Standby 로 내려간 뒤 상대에게 종료를 알린다.
+// Shutdown 은 HA 루프를 멈추고 Standby 로 내려간다. 상대에게는 transition 안에서 drain 전에 알린다.
 func (h *HAService) Shutdown() {
 	h.cancel()
 	<-h.done
@@ -198,7 +200,7 @@ func (h *HAService) Shutdown() {
 		h.transition(service.RoleStandby, "shutdown")
 	}
 	if h.ep != nil {
-		h.sendHeartbeat(service.RoleStandby, 0)
+		h.sendHeartbeat(service.RoleStandby, 0) // Standby 노드의 종료, 또는 앞선 알림이 유실된 경우 대비
 		h.ep.Shutdown()
 	}
 	logger.Infoln("[HA] HA goroutine terminated")
@@ -248,18 +250,23 @@ func (h *HAService) evaluate() {
 
 func (h *HAService) transition(to service.Role, reason string) {
 	logger.Warnf("[HA] role change: %s -> %s (%s)", h.currentRole(), to, reason)
+	now := time.Now()
 	if to == service.RoleActive {
 		h.setVIP(true)       // 1. VIP 를 가져오고
 		h.lb.SetActive(true) // 2. L4/L7 리스너를 연다
+		h.setRole(to, now)
 	} else {
-		h.lb.SetActive(false) // 1. 리스너를 닫고 (기존 연결은 DRAIN_TIMEOUT 까지 대기)
-		h.setVIP(false)       // 2. VIP 를 내려놓는다
+		h.setVIP(false) // 1. VIP 를 내려놓고
+		h.setRole(to, now)
+		if h.ep != nil { // 2. 상대가 바로 Active 가 되도록 알린 뒤
+			prio := h.priority
+			if h.ctx.Err() != nil { // Shutdown 중
+				prio = 0
+			}
+			h.sendHeartbeat(service.RoleStandby, prio)
+		}
+		h.lb.SetActive(false) // 3. 리스너를 닫고 기존 연결을 DRAIN_TIMEOUT 까지 기다린다
 	}
-
-	now := time.Now()
-	h.mu.Lock()
-	h.role, h.since = to, now
-	h.mu.Unlock()
 
 	eventbus.Publish(event.GetEventBus(), event.TopicSSE, event.NewSseEventHA(&event.HAState{
 		NodeId: h.cfg.NodeId,
@@ -267,6 +274,12 @@ func (h *HAService) transition(to service.Role, reason string) {
 		Reason: reason,
 		Time:   now.Format(time.DateTime),
 	}))
+}
+
+func (h *HAService) setRole(role service.Role, since time.Time) {
+	h.mu.Lock()
+	h.role, h.since = role, since
+	h.mu.Unlock()
 }
 
 // 하트비트: [magic 4B "LBHA"][ver 1B][role 1B (0:standby 1:active)][priority 1B][idLen 1B][nodeId]
