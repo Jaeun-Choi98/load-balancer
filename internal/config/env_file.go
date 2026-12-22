@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -110,6 +111,11 @@ func ValidateEnv(f *ini.File) error {
 	}
 	if cfg.HATimeout <= cfg.HAInterval {
 		return errors.New("[HA] TIMEOUT_MS: INTERVAL_MS 보다 커야 합니다")
+	}
+	if cfg.PeerAPI != "" {
+		if u, err := url.Parse(cfg.PeerAPI); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || (u.Path != "" && u.Path != "/") {
+			return errors.New("[HA] PEER_API: http://IP:포트 형식이어야 합니다 (예: http://10.0.0.2:8080)")
+		}
 	}
 	if cfg.VIP != "" {
 		if _, _, err := net.ParseCIDR(cfg.VIP); err != nil {

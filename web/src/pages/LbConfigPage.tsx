@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { errorMessage } from '../api/client'
-import { getConfig, putConfig } from '../api/lb'
+import { getConfig, pushConfig, putConfig } from '../api/lb'
 import type { CheckType, LBSpec, ListenerMode, ListenerSpec, PoolSpec, Status } from '../api/types'
 import { ConfirmModal } from '../components/ConfirmModal'
 import './pages.css'
@@ -48,12 +48,13 @@ function normalize(spec: LBSpec): LBSpec {
   }
 }
 
-export function LbConfigPage({ status }: { status: Status | null }) {
+export function LbConfigPage({ status, onChanged }: { status: Status | null; onChanged: () => void }) {
   const [saved, setSaved] = useState<LBSpec | null>(null)
   const [draft, setDraft] = useState<LBSpec | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [message, setMessage] = useState<{ tone: 'ok' | 'danger'; text: string } | null>(null)
+  const [message, setMessage] = useState<{ tone: 'ok' | 'warn' | 'danger'; text: string } | null>(null)
   const [confirming, setConfirming] = useState(false)
+  const [confirmPush, setConfirmPush] = useState(false)
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
@@ -92,15 +93,32 @@ export function LbConfigPage({ status }: { status: Status | null }) {
   const save = async () => {
     setBusy(true)
     try {
-      const applied = await putConfig(normalize(draft))
-      setSaved(applied)
-      setDraft(structuredClone(applied))
-      setMessage({ tone: 'ok', text: '저장되었습니다.' })
+      const res = await putConfig(normalize(draft))
+      setSaved(res.spec)
+      setDraft(structuredClone(res.spec))
+      if (!res.peer.enabled) setMessage({ tone: 'ok', text: '저장되었습니다.' })
+      else if (res.peer.synced) setMessage({ tone: 'ok', text: '두 노드에 저장되었습니다.' })
+      else setMessage({ tone: 'warn', text: `이 노드에만 저장되었습니다. 상대 노드: ${res.peer.error}` })
     } catch (e) {
       setMessage({ tone: 'danger', text: `적용하지 못했습니다: ${errorMessage(e)}` })
     } finally {
       setBusy(false)
       setConfirming(false)
+      window.setTimeout(onChanged, 500) // 두 노드 설정 비교 결과를 다시 읽는다
+    }
+  }
+
+  const push = async () => {
+    setBusy(true)
+    try {
+      await pushConfig()
+      setMessage({ tone: 'ok', text: '상대 노드에 보냈습니다.' })
+    } catch (e) {
+      setMessage({ tone: 'danger', text: `상대 노드에 보내지 못했습니다: ${errorMessage(e)}` })
+    } finally {
+      setBusy(false)
+      setConfirmPush(false)
+      window.setTimeout(onChanged, 500)
     }
   }
 
@@ -120,7 +138,10 @@ export function LbConfigPage({ status }: { status: Status | null }) {
       <div className="page-head">
         <div>
           <h1>LB 설정</h1>
-          <p className="small muted">lb.json · 저장하면 바로 적용됩니다. 적용에 실패하면 이전 설정으로 되돌립니다.</p>
+          <p className="small muted">
+            lb.json · 저장하면 바로 적용됩니다. 적용에 실패하면 이전 설정으로 되돌립니다.
+            {status?.cluster.enabled && ' 두 노드에 함께 저장됩니다.'}
+          </p>
         </div>
         <div className="page-actions">
           {message && (
@@ -137,9 +158,7 @@ export function LbConfigPage({ status }: { status: Status | null }) {
         </div>
       </div>
 
-      {status?.ha.enabled && (
-        <div className="notice">설정은 이 노드({status.ha.nodeId})에만 저장됩니다. 상대 노드에도 같은 설정을 적용해 주세요.</div>
-      )}
+      <SyncNotice status={status} busy={busy} onPush={() => setConfirmPush(true)} />
 
       {/* ---- 풀 ---- */}
       <section className="section">
@@ -414,8 +433,18 @@ export function LbConfigPage({ status }: { status: Status | null }) {
 
       {confirming && (
         <ConfirmModal title="설정을 적용하시겠습니까?" confirmLabel="적용" busy={busy} onConfirm={save} onCancel={() => setConfirming(false)}>
+          {status?.cluster.enabled && <p>상대 노드에서 먼저 검사한 뒤 두 노드에 함께 저장합니다.</p>}
           <p>Active 노드에서는 리스너가 다시 시작됩니다.</p>
           <p className="muted">처리 중인 연결은 DRAIN_TIMEOUT_MS 동안 기다린 뒤 끊어지고, 다시 시작되는 동안 새 연결은 받지 않습니다.</p>
+        </ConfirmModal>
+      )}
+
+      {confirmPush && (
+        <ConfirmModal title="상대 노드에 보내시겠습니까?" confirmLabel="보내기" busy={busy} onConfirm={push} onCancel={() => setConfirmPush(false)}>
+          <p>
+            상대 노드({status?.ha.peer.nodeId || status?.cluster.peerApi})의 LB 설정을 이 노드({status?.ha.nodeId})의 저장된 설정으로 바꿉니다.
+          </p>
+          <p className="muted">화면에서 고친 뒤 저장하지 않은 내용은 보내지 않습니다. 상대가 Active 노드면 리스너가 다시 시작됩니다.</p>
         </ConfirmModal>
       )}
     </div>
@@ -468,4 +497,37 @@ function PoolSelect(props: { id: string; label?: string; className?: string; val
       ))}
     </select>
   )
+}
+
+// SyncNotice 는 두 노드 설정 동기화 상태를 알린다.
+function SyncNotice({ status, busy, onPush }: { status: Status | null; busy: boolean; onPush: () => void }) {
+  if (!status?.ha.enabled) return null
+  const c = status.cluster
+  const peer = status.ha.peer.nodeId || '상대 노드'
+  if (!c.enabled) {
+    return <div className="notice">[HA] PEER_API 가 설정되지 않아 이 노드({status.ha.nodeId})에만 저장됩니다. 상대 노드에도 같은 설정을 적용해 주세요.</div>
+  }
+  if (!c.reachable) {
+    return (
+      <div className="notice notice-danger">
+        <span>
+          상대 노드 관리 API(<span className="mono">{c.peerApi}</span>)에 연결할 수 없습니다. 저장하면 이 노드에만 적용됩니다.
+          {c.lastError && <span className="muted"> ({c.lastError})</span>}
+        </span>
+      </div>
+    )
+  }
+  if (!c.configInSync) {
+    return (
+      <div className="notice notice-danger">
+        <span>
+          {peer} 의 LB 설정이 이 노드({status.ha.nodeId})와 다릅니다.
+        </span>
+        <button type="button" className="btn btn-sm" disabled={busy} onClick={onPush}>
+          상대 노드에 보내기
+        </button>
+      </div>
+    )
+  }
+  return null
 }

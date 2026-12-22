@@ -83,8 +83,8 @@ export function App() {
       {helpOpen && <HelpModal onClose={closeHelp} />}
       <main>
         {page === '#/traffic' && <TrafficPage live={live} />}
-        {page === '#/lb' && <LbConfigPage status={live.status} />}
-        {page === '#/env' && <EnvPage onRestarted={refreshStatus} />}
+        {page === '#/lb' && <LbConfigPage status={live.status} onChanged={refreshStatus} />}
+        {page === '#/env' && <EnvPage status={live.status} onRestarted={refreshStatus} />}
       </main>
     </div>
   )

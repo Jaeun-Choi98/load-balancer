@@ -1,8 +1,10 @@
 package config
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,6 +96,21 @@ type RouteSpec struct {
 	Host       string `json:"host"`
 	PathPrefix string `json:"pathPrefix"`
 	Pool       string `json:"pool"`
+}
+
+// Hash 는 두 노드의 설정이 같은지 비교하는 값이다. Validate 를 거친(기본값이 채워진) 설정끼리 비교한다.
+// 설정 파일이 없을 때(nil)와 빈 목록([])은 같은 설정으로 본다.
+func (s *LBSpec) Hash() string {
+	c := *s
+	if c.Pools == nil {
+		c.Pools = []PoolSpec{}
+	}
+	if c.Listeners == nil {
+		c.Listeners = []ListenerSpec{}
+	}
+	b, _ := json.Marshal(c)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
 }
 
 func LoadLBSpec(path string) (*LBSpec, error) {

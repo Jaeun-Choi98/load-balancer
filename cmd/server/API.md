@@ -43,7 +43,8 @@
 | `lb_session` | HS256 JWT (`sub`: 아이디, `exp`: 만료 시각) | `HttpOnly`, `SameSite=Strict`, `Path=/`, `TLS=1` 이면 `Secure` |
 
 - 유효 시간: 12시간 (`internal/config/auth.go` 의 `SessionTTL`)
-- 서명 키는 프로세스 기동 시 무작위로 만듭니다. 프로세스를 다시 실행하면 기존 세션은 모두 무효가 됩니다. (`POST /api/restart` 로 재시작하면 유지됩니다)
+- 서명 키는 `internal/config/auth.go` 의 `ClusterKey` 로 만듭니다. 두 노드를 같은 값으로 빌드하면 한 노드에서 받은 세션으로 다른 노드도 호출할 수 있어, VIP 가 넘어가도 로그인이 유지됩니다. 프로세스를 다시 실행해도 세션은 만료 전까지 유효합니다.
+- 쿠키 대신 `Authorization: Bearer <JWT>` 헤더도 받습니다. 노드 간 호출([10. 노드 간 API](#10-노드-간-api))이 이 방식으로 30초짜리 토큰을 보냅니다.
 
 ## 2. 인증
 
@@ -127,6 +128,14 @@ HA 역할, 상대 노드, 풀/백엔드 헬스 상태를 돌려줍니다.
         ]
       }
     ]
+  },
+  "cluster": {
+    "enabled": true,
+    "peerApi": "http://10.0.0.2:8080",
+    "reachable": true,
+    "configInSync": true,
+    "lastError": "",
+    "checkedAt": "2026-12-08 13:52:08"
   }
 }
 ```
@@ -144,6 +153,10 @@ HA 역할, 상대 노드, 풀/백엔드 헬스 상태를 돌려줍니다.
 | `lb.pools[].backends[].activeConns` | 현재 중계 중인 연결(L7 은 처리 중인 요청) 수 |
 | `lb.pools[].backends[].totalConns` | 기동 이후 누적 연결/요청 수 (설정 변경 시 초기화) |
 | `lb.pools[].backends[].lastCheck` | 마지막 헬스체크 시각. 아직 없으면 `""` |
+| `cluster.enabled` | `[HA] ENABLE=1` 이고 `[HA] PEER_API` 가 있으면 true. false 면 설정 동기화를 하지 않음 |
+| `cluster.reachable` | 마지막 확인(5초마다)에서 상대 관리 API 가 응답했는지 |
+| `cluster.configInSync` | 두 노드의 lb.json 이 같은지 (기본값을 채운 설정끼리 비교) |
+| `cluster.lastError` | 상대 관리 API 호출 실패 사유 |
 
 ## 4. LB 설정 (lb.json)
 
@@ -157,6 +170,13 @@ HA 역할, 상대 노드, 풀/백엔드 헬스 상태를 돌려줍니다.
 
 lb.json 전체를 교체합니다. 검증 → 적용 → 파일 저장 순서로 처리하며 **즉시 적용**됩니다.
 
+`cluster.enabled` 구성에서는 두 노드에 함께 저장합니다.
+
+1. 이 노드에서 검사하고, 상대 노드에서 검사합니다 (`POST /api/node/config/validate`).
+2. 상대가 값 오류로 거부하면 아무 노드에도 적용하지 않고 `400` 을 돌려줍니다 (메시지 앞에 `상대 노드(<NODE_ID>): `).
+3. 이 노드에 적용합니다.
+4. 1단계에서 상대가 응답했으면 상대에도 적용합니다 (`PUT /api/node/config`). 상대가 응답하지 않았거나 적용에 실패하면 이 노드만 적용된 채로 `data.peer.error` 에 사유를 담습니다.
+
 - Active 노드면 리스너를 모두 내렸다가(기존 연결은 `DRAIN_TIMEOUT_MS` 까지 대기) 새 설정으로 다시 엽니다.
 - 새 리스너를 열지 못하면(포트 사용 중 등) 이전 설정으로 되돌리고 실패를 돌려줍니다.
 - 같은 주소의 백엔드는 헬스 상태를 이어받습니다.
@@ -167,9 +187,25 @@ lb.json 전체를 교체합니다. 검증 → 적용 → 파일 저장 순서로
 
 | HTTP | result | data |
 | --- | --- | --- |
-| 200 | 0 | 적용된 LBSpec (기본값이 채워짐) |
-| 400 | 5 | 검증 오류 메시지 (예: `pool "web": duplicated name`) |
+| 200 | 0 | `{"spec": <적용된 LBSpec>, "peer": {"enabled", "synced", "error"}}` |
+| 400 | 5 | 검증 오류 메시지 (예: `pool "web": duplicated name`, `상대 노드(lb2): pool "web": tls: load ca: ...`) |
 | 500 | 1 | 적용/저장 실패 메시지 (예: `apply listeners: listener "http": listen tcp :80: bind: address already in use`) |
+
+| `peer` 필드 | 설명 |
+| --- | --- |
+| `enabled` | `cluster.enabled` 와 같음. false 면 이 노드에만 저장 |
+| `synced` | 상대 노드에도 적용됨 |
+| `error` | 상대 노드에 적용하지 못한 이유. 성공이면 `""` |
+
+### POST /api/config/push
+
+이 노드의 현재 lb.json 을 상대 노드에 보내 적용합니다. 두 노드 설정이 다를 때(`cluster.configInSync=false`) 사용합니다. 본문 없음.
+
+| HTTP | result | data |
+| --- | --- | --- |
+| 200 | 0 | `null` |
+| 400 | 5 | 동기화 구성이 아님, 또는 상대가 값 오류로 거부 |
+| 500 | 1 | 상대 연결/적용 실패 |
 
 ### LBSpec
 
@@ -298,18 +334,29 @@ TrafficRequest
     {
       "name": "LB",
       "keys": [
-        { "key": "DIAL_TIMEOUT_MS", "value": "3000", "comment": "백엔드 연결 타임아웃" }
+        { "key": "DIAL_TIMEOUT_MS", "value": "3000", "comment": "백엔드 연결 타임아웃", "scope": "common" }
       ]
     }
   ],
-  "restartRequired": false
+  "restartRequired": false,
+  "startedAt": "2026-12-22T17:31:01.832582+09:00"
 }
 ```
 
 | 필드 | 설명 |
 | --- | --- |
 | `sections[].keys[].comment` | 키 바로 위에 적힌 주석 (`;` 제거) |
+| `sections[].keys[].scope` | `common`(두 노드 값이 같아야 함) / `node`(노드마다 다름) / `fixed`(접속에 영향을 주어 API 로 바꿀 수 없음). 목록에 없는 키는 `node` |
 | `restartRequired` | 기동 이후 env.ini 파일이 바뀌어 재시작해야 적용되는 값이 있는지 |
+| `startedAt` | 이 노드 서비스가 시작된 시각. 재시작하면 바뀌므로 재시작 완료 확인에 씁니다 |
+
+`scope` 구분
+
+| scope | 키 |
+| --- | --- |
+| `common` | `[REST] CORS`, `[DEPLOY_STAGE] MODE`, `[LOG] LEVEL/DUMP`, `[LB] DIAL_TIMEOUT_MS/DRAIN_TIMEOUT_MS`, `[HA] INTERVAL_MS/TIMEOUT_MS/PREEMPT/SCRIPT_DIR/SCRIPT_SHELL` |
+| `node` | `[HA] PRIORITY/BIND/PEER` |
+| `fixed` | `[REST] IP/PORT/TLS/SSLCERT/SSLKEY/CACERT`, `[LB] CONFIG_FILE`, `[HA] ENABLE/NODE_ID/VIP/INTERFACE/PEER_API` |
 
 ### PUT /api/env
 
@@ -318,6 +365,8 @@ env.ini 의 값을 바꿔 저장합니다. **재시작 후 적용**됩니다.
 - 파일에 있는 섹션/키의 값만 바꿉니다. 섹션/키 추가·삭제는 할 수 없습니다.
 - 보낸 키만 바뀌고 나머지는 그대로 둡니다.
 - 재시작 후 기동에 실패하지 않도록 검사를 통과해야 저장합니다.
+- `scope: fixed` 키는 현재 값과 다르게 보내면 거부합니다. (같은 값은 그대로 보내도 됩니다)
+- 이 노드에만 저장합니다. 두 노드를 함께 저장하려면 `PUT /api/cluster/env` 를 씁니다.
 
 요청
 
@@ -340,7 +389,8 @@ env.ini 의 값을 바꿔 저장합니다. **재시작 후 적용**됩니다.
 | `[LB] DIAL_TIMEOUT_MS`, `[HA] INTERVAL_MS`, `[HA] TIMEOUT_MS` | 1 이상 숫자 |
 | `[LB] DRAIN_TIMEOUT_MS` | 0 이상 숫자 |
 | `[HA] PRIORITY` | 1~255 |
-| HA 사용 시 (`ENABLE=1`) | `PEER` 필수·주소 형식, `NODE_ID` 1~64자, `TIMEOUT_MS > INTERVAL_MS`, `VIP` 는 CIDR, `INTERFACE` 형식 |
+| HA 사용 시 (`ENABLE=1`) | `PEER` 필수·주소 형식, `NODE_ID` 1~64자, `TIMEOUT_MS > INTERVAL_MS`, `VIP` 는 CIDR, `INTERFACE` 형식, `PEER_API` 는 `http(s)://IP:포트` |
+| `scope: fixed` 키 | 현재 값과 같아야 함 (`접속에 영향을 주는 키라 화면에서 바꿀 수 없습니다…`) |
 | 모든 값 | 줄바꿈 불가 |
 
 빈 값으로 보낸 숫자 키는 기본값을 사용합니다.
@@ -360,9 +410,41 @@ env.ini 의 값을 바꿔 저장합니다. **재시작 후 적용**됩니다.
 - 재시작하는 동안(보통 1초 이내, 처리 중인 연결이 있으면 최대 `DRAIN_TIMEOUT_MS`) 이 노드는 트래픽을 처리하지 않습니다. HA 사용 중이면 상대 노드가 Active 를 이어받습니다.
 - `[REST] IP/PORT` 를 바꿨다면 새 주소로 접속해야 합니다.
 - `[DEPLOY_STAGE] MODE` 변경은 프로세스를 다시 실행해야 적용됩니다.
-- 재시작 완료 여부는 `GET /api/me` 가 다시 성공하는지로 확인합니다.
+- 재시작 완료 여부는 `GET /api/env` 의 `startedAt` 이 바뀌었는지로 확인합니다.
 
 응답: `200 {"result":0,"data":null}`
+
+### PUT /api/cluster/env
+
+이 노드와 상대 노드의 env.ini 를 함께 저장합니다. 관리 화면의 **저장**이 사용합니다.
+
+1. 양쪽 검사: 이 노드는 직접, 상대 노드는 `POST /api/node/env/validate` 로 검사합니다. 어느 한쪽이라도 실패하거나 상대가 응답하지 않으면 **아무 데도 저장하지 않습니다**.
+2. 이 노드 저장 → 상대 노드 저장. 상대 저장만 실패하면 `peerError` 에 이유를 담습니다.
+
+요청 (`null` 인 쪽은 저장하지 않음. 상대 노드 쪽을 보내려면 `cluster.enabled` 여야 함)
+
+```json
+{
+  "self": [ { "name": "LOG", "keys": [ { "key": "LEVEL", "value": "DEBUG" } ] } ],
+  "peer": [ { "name": "LOG", "keys": [ { "key": "LEVEL", "value": "DEBUG" } ] } ]
+}
+```
+
+응답
+
+| HTTP | result | data |
+| --- | --- | --- |
+| 200 | 0 | `{"self": <env>, "peer": <env>, "peerError": "..."}`. 저장하지 않은 쪽은 없음 |
+| 400 | 5 | 검사 오류. `이 노드: …` 또는 `상대 노드(lb2): …` 로 시작 |
+| 500 | 1 | 상대 노드 연결 실패 (아무 데도 저장하지 않음) |
+
+### GET /api/peer/env, POST /api/peer/restart
+
+상대 노드의 `GET /api/env`, `POST /api/restart` 를 이 노드가 대신 호출합니다. 요청/응답은 이 노드용 API 와 같습니다. 브라우저는 VIP(이 노드)로만 접속하고 상대 노드에 직접 접속하지 않아도 됩니다.
+
+- `cluster.enabled` 가 아니면 `400` (result 5), 연결 실패는 `500` (result 1)
+
+관리 화면의 **두 노드 순차 재시작**은 이 API 들로 Standby → Active 순서로 재시작합니다. 앞 노드의 `startedAt` 이 바뀌고 `GET /api/status` 의 `ha.peer.reachable` 이 `true` 가 된 뒤에 뒤 노드를 재시작합니다.
 
 ## 7. 로그 설정
 
@@ -445,3 +527,16 @@ curl -b jar -X POST http://127.0.0.1:8080/api/restart
 # 실시간 이벤트
 curl -N -b jar http://127.0.0.1:8080/sse/connect
 ```
+
+## 10. 노드 간 API
+
+`cluster.enabled` 구성에서 한 노드가 상대 노드를 호출할 때 씁니다. 이 노드에만 적용하고 다시 상대를 부르지 않습니다. 인증은 `Authorization: Bearer <JWT>` (`ClusterKey` 로 서명, 30초 유효).
+
+| 메서드 | 경로 | 설명 |
+| --- | --- | --- |
+| GET | `/api/node/info` | `{"nodeId", "role", "configHash"}`. 상대 노드가 5초마다 설정 비교에 사용 |
+| POST | `/api/node/config/validate` | LBSpec 검사만 (인증서·CA 파일 확인 포함). 오류면 `400` result 5 |
+| PUT | `/api/node/config` | LBSpec 을 이 노드에만 적용 |
+| POST | `/api/node/env/validate` | env.ini 저장 요청(`{"sections": [...]}`)을 검사만. 오류면 `400` result 5 |
+
+기동 시 동기화: 노드가 켜질 때 HA 를 시작하기 전에 상대의 `GET /api/node/info` 를 호출합니다(최대 3초). 상대가 `ACTIVE` 이고 `configHash` 가 다르면 상대의 `GET /api/config` 를 받아 적용합니다.

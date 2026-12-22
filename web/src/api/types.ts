@@ -68,6 +68,29 @@ export type Role = 'ACTIVE' | 'STANDBY' | ''
 export interface Status {
   ha: HAStatus
   lb: LBStatus
+  cluster: ClusterStatus
+}
+
+// 상대 노드와의 설정 동기화 상태 (HA + PEER_API 구성에서만 enabled)
+export interface ClusterStatus {
+  enabled: boolean
+  peerApi: string
+  reachable: boolean
+  configInSync: boolean
+  lastError: string
+  checkedAt: string
+}
+
+// PUT /api/config 응답
+export interface ConfigSaveResult {
+  spec: LBSpec
+  peer: PeerSync
+}
+
+export interface PeerSync {
+  enabled: boolean
+  synced: boolean
+  error: string
 }
 
 export interface HAStatus {
@@ -152,7 +175,20 @@ export interface TrafficRequest {
 export interface EnvFile {
   sections: EnvSection[]
   restartRequired: boolean
+  // 그 노드 프로세스가 시작된 시각 (재시작이 끝났는지 확인할 때 사용)
+  startedAt: string
 }
+
+// PUT /api/cluster/env 결과. 저장하지 않은 쪽은 없다
+export interface EnvSaveResult {
+  self?: EnvFile
+  peer?: EnvFile
+  // 이 노드는 저장했지만 상대 노드 저장에 실패한 이유
+  peerError?: string
+}
+
+// common: 두 노드 공통 · node: 노드별 · fixed: 화면에서 바꿀 수 없음 (env.ini 직접 수정)
+export type EnvScope = 'common' | 'node' | 'fixed'
 
 export interface EnvSection {
   name: string
@@ -163,4 +199,5 @@ export interface EnvKey {
   key: string
   value: string
   comment: string
+  scope?: EnvScope
 }

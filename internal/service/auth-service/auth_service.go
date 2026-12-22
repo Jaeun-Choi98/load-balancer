@@ -2,7 +2,6 @@ package service
 
 import (
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -20,15 +19,12 @@ var (
 	ErrInvalidToken = errors.New("invalid token")
 )
 
-// signKey 는 프로세스가 뜰 때 한 번 만든다.
-// GUI 의 재시작 버튼(프로세스 안에서 컨테이너만 다시 생성)을 눌러도 로그인이 유지되고,
-// 프로세스를 다시 띄우면 기존 토큰은 모두 무효가 된다.
+// signKey 는 두 노드가 공유하는 config.ClusterKey 로 만든다.
+// 같은 키로 서명하므로 VIP 가 상대 노드로 넘어가거나 프로세스를 다시 띄워도 로그인이 유지되고,
+// 노드 간 API 호출 토큰도 상대 노드에서 검증된다.
 var signKey = func() []byte {
-	k := make([]byte, 32)
-	if _, err := rand.Read(k); err != nil {
-		panic(err)
-	}
-	return k
+	k := sha256.Sum256([]byte("lb-session\x00" + config.ClusterKey))
+	return k[:]
 }()
 
 // jwtHeader 는 {"alg":"HS256","typ":"JWT"} 를 base64url 로 인코딩한 값이다.
@@ -55,7 +51,16 @@ func (a *AuthService) Login(id, password string) (string, error) {
 		return "", ErrInvalidLogin
 	}
 
-	payload, err := json.Marshal(claims{Sub: id, Exp: time.Now().Add(config.SessionTTL).Unix()})
+	return issue(id, config.SessionTTL)
+}
+
+// PeerToken 은 상대 노드 관리 API 를 호출할 때 Authorization: Bearer 로 보내는 짧은 토큰이다.
+func (a *AuthService) PeerToken(nodeId string) (string, error) {
+	return issue("peer:"+nodeId, config.PeerTokenTTL)
+}
+
+func issue(sub string, ttl time.Duration) (string, error) {
+	payload, err := json.Marshal(claims{Sub: sub, Exp: time.Now().Add(ttl).Unix()})
 	if err != nil {
 		return "", err
 	}

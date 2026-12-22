@@ -6,6 +6,7 @@ import (
 	"load-balancer/internal/config"
 	"load-balancer/internal/event"
 	authservice "load-balancer/internal/service/auth-service"
+	clusterservice "load-balancer/internal/service/cluster-service"
 	envservice "load-balancer/internal/service/env-service"
 	haservice "load-balancer/internal/service/ha-service"
 	lbservice "load-balancer/internal/service/lb-service"
@@ -26,6 +27,7 @@ type Container struct {
 	DataPlane  *proxy.Manager
 	LBService  *lbservice.LBService
 	HAService  *haservice.HAService
+	Cluster    *clusterservice.ClusterService
 	SseManager *sse.SessionManager[uint32, uint32]
 	Controller *controller.Controller
 	RESTServer *rest.RESTServer
@@ -53,10 +55,14 @@ func NewContainer(config *config.Configuration) error {
 		return err
 	}
 
+	authService := authservice.NewAuthService()
+	envService := envservice.NewEnvService()
+	clusterService := clusterservice.NewClusterService(config, lbService, haService, authService, envService)
+
 	gin.SetMode(gin.ReleaseMode)
 	sseManager := sse.NewSessionManager[uint32, uint32]()
 	controller := controller.NewController(gin.New(), lbService, haService,
-		authservice.NewAuthService(), envservice.NewEnvService(), sseManager, config)
+		authService, envService, clusterService, sseManager, config)
 	rest := rest.NewRESTServer(*controller, config)
 
 	container = &Container{
@@ -65,6 +71,7 @@ func NewContainer(config *config.Configuration) error {
 		DataPlane:  dataPlane,
 		LBService:  lbService,
 		HAService:  haService,
+		Cluster:    clusterService,
 		SseManager: sseManager,
 		Controller: controller,
 		RESTServer: rest,
@@ -83,6 +90,10 @@ func GetLBService() *lbservice.LBService {
 
 func GetHAService() *haservice.HAService {
 	return container.HAService
+}
+
+func GetClusterService() *clusterservice.ClusterService {
+	return container.Cluster
 }
 
 func GetSseManager() *sse.SessionManager[uint32, uint32] {

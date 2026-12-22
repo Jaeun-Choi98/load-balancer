@@ -22,22 +22,25 @@ type Controller struct {
 	HAService   service.HAServiceInterface
 	AuthService service.AuthServiceInterface
 	EnvService  service.EnvServiceInterface
-	SseManager  *sse.SessionManager[uint32, uint32]
-	Config      *config.Configuration
+	// ClusterService 는 상대 노드와의 설정 동기화, 상대 노드 env.ini 를 담당한다
+	ClusterService service.ClusterServiceInterface
+	SseManager     *sse.SessionManager[uint32, uint32]
+	Config         *config.Configuration
 }
 
 func NewController(router *gin.Engine, lbService service.LBServiceInterface, haService service.HAServiceInterface,
-	authService service.AuthServiceInterface, envService service.EnvServiceInterface,
+	authService service.AuthServiceInterface, envService service.EnvServiceInterface, clusterService service.ClusterServiceInterface,
 	sseManager *sse.SessionManager[uint32, uint32], config *config.Configuration) *Controller {
 
 	controller := &Controller{
-		Router:      router,
-		LBService:   lbService,
-		HAService:   haService,
-		AuthService: authService,
-		EnvService:  envService,
-		SseManager:  sseManager,
-		Config:      config,
+		Router:         router,
+		LBService:      lbService,
+		HAService:      haService,
+		AuthService:    authService,
+		EnvService:     envService,
+		ClusterService: clusterService,
+		SseManager:     sseManager,
+		Config:         config,
 	}
 	controller.RoutePath()
 	return controller
@@ -61,11 +64,23 @@ func (c *Controller) RoutePath() {
 	api.GET("/me", c.HandleGetMe)
 	api.GET("/status", c.HandleGetStatus)
 	api.GET("/config", c.HandleGetConfig)
-	api.PUT("/config", c.HandlePutConfig)
+	api.PUT("/config", c.HandlePutConfig) // HA + PEER_API 구성이면 상대 노드에도 반영
+	api.POST("/config/push", c.HandlePushConfig)
 	api.GET("/traffic", c.HandleGetTraffic)
 	api.GET("/env", c.HandleGetEnv)
-	api.PUT("/env", c.HandlePutEnv)
+	api.PUT("/env", c.HandlePutEnv) // 이 노드만 저장
 	api.POST("/restart", c.HandleRestart)
+	api.PUT("/cluster/env", c.HandlePutClusterEnv) // 두 노드 함께 저장 (양쪽 검사 후)
+
+	// 상대 노드 env.ini 조회, 재시작 (이 노드가 상대 노드 API 를 대신 호출)
+	api.GET("/peer/env", c.HandleGetPeerEnv)
+	api.POST("/peer/restart", c.HandleRestartPeer)
+
+	// 상대 노드가 호출하는 API. 이 노드에만 적용하고 다시 상대를 부르지 않는다
+	api.GET("/node/info", c.HandleNodeInfo)
+	api.POST("/node/config/validate", c.HandleNodeValidateConfig)
+	api.POST("/node/env/validate", c.HandleNodeValidateEnv)
+	api.PUT("/node/config", c.HandleNodePutConfig)
 
 	// 실시간 상태 변경 (event: ha, backend, traffic)
 	sseConnect := c.Router.Group("/sse", auth)
@@ -76,38 +91,21 @@ func (c *Controller) RoutePath() {
 }
 
 type statusResponse struct {
-	HA *service.HAStatus `json:"ha"`
-	LB *service.LBStatus `json:"lb"`
+	HA      *service.HAStatus      `json:"ha"`
+	LB      *service.LBStatus      `json:"lb"`
+	Cluster *service.ClusterStatus `json:"cluster"`
 }
 
 // HandleGetStatus 는 HA 역할, 상대 노드, 풀/백엔드 헬스 상태를 돌려준다.
 func (c *Controller) HandleGetStatus(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, response.SUCCESS.Add(statusResponse{
-		HA: c.HAService.Status(),
-		LB: c.LBService.Status(),
+		HA:      c.HAService.Status(),
+		LB:      c.LBService.Status(),
+		Cluster: c.ClusterService.Status(),
 	}))
 }
 
 func (c *Controller) HandleGetConfig(ctx *gin.Context) {
-	ctx.JSON(http.StatusOK, response.SUCCESS.Add(c.LBService.GetSpec()))
-}
-
-// HandlePutConfig 는 lb.json 전체를 교체한다. 검증 → 적용 → 파일 저장 순서로 처리한다.
-func (c *Controller) HandlePutConfig(ctx *gin.Context) {
-	var spec config.LBSpec
-	if err := ctx.ShouldBindJSON(&spec); err != nil {
-		ctx.Error(httperr.BADREQUEST.Add(err, response.INVAILD_DATA.Add(err.Error())))
-		return
-	}
-	if err := spec.Validate(); err != nil {
-		ctx.Error(httperr.BADREQUEST.Add(err, response.INVAILD_DATA.Add(err.Error())))
-		return
-	}
-	if err := c.LBService.UpdateSpec(&spec); err != nil {
-		ctx.Error(httperr.INNER_ERROR.Add(err, response.FAIL.Add(err.Error())))
-		return
-	}
-	logger.Warnf("[REST] lb config changed, remote: %s", ctx.ClientIP())
 	ctx.JSON(http.StatusOK, response.SUCCESS.Add(c.LBService.GetSpec()))
 }
 

@@ -67,8 +67,14 @@ func (a *Application) Start() {
 	// 헬스체크는 역할과 무관하게 항상 돈다
 	container.GetLBService().Start()
 
+	// 상대가 Active 이고 설정이 다르면 상대 설정을 받아온 뒤 HA 를 시작한다 (예전 설정으로 Active 가 되지 않게)
+	container.GetClusterService().InitialSync()
+
 	// HA 가 역할을 정하면 데이터 플레인(L4/L7 리스너)이 켜지고 꺼진다
 	a.safeGo("ha", func() { container.GetHAService().Start() })
+
+	// 상대 노드와 LB 설정이 같은지 주기적으로 확인한다
+	a.safeGo("cluster", func() { container.GetClusterService().Start() })
 
 	a.wg.Add(1)
 	go func() {
@@ -119,7 +125,7 @@ func (a *Application) stop(cause error) {
 	})
 }
 
-// Shutdown order: SSE → REST → HA(데이터 플레인 중지, VIP 해제, 상대에 종료 통지) → LB(헬스체크) → EventBus.
+// Shutdown order: SSE → REST → Cluster → HA(데이터 플레인 중지, VIP 해제, 상대에 종료 통지) → LB(헬스체크) → EventBus.
 // HA 를 먼저 내려야 상대 노드가 바로 Active 를 이어받는다.
 func (a *Application) shutdown() {
 	// SSE 연결은 끊기 전까지 REST Shutdown 이 기다리므로 먼저 닫는다
@@ -131,6 +137,7 @@ func (a *Application) shutdown() {
 		logger.Infof("[App] Error during REST shutdown: %v", err)
 	}
 
+	container.GetClusterService().Shutdown()
 	container.GetHAService().Shutdown()
 
 	if err := container.GetLBService().Close(); err != nil {

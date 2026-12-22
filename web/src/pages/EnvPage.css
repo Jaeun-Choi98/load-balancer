@@ -1,15 +1,23 @@
-.env-sec {
-  font-size: var(--text-md);
-}
-
 .env-grid {
   display: grid;
   grid-template-columns: 180px minmax(200px, 360px) 1fr;
-  border-top: 1px solid var(--color-border);
+}
+.env-grid-two {
+  grid-template-columns: 180px minmax(160px, 280px) minmax(160px, 280px) 1fr;
 }
 
+/* 섹션 묶음과 행은 grid 의 칸을 그대로 쓴다 */
+.env-sec-group,
 .env-row {
   display: contents;
+}
+
+.env-sec {
+  grid-column: 1 / -1;
+  margin: var(--space-6) 0 0;
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+  font-size: var(--text-md);
 }
 
 .env-row > * {
@@ -17,8 +25,12 @@
   border-bottom: 1px solid var(--color-border);
 }
 
-
 .env-key {
+  display: flex;
+  align-items: center;
+}
+
+.env-cell {
   display: flex;
   align-items: center;
 }
@@ -27,4 +39,62 @@
   display: flex;
   align-items: center;
   white-space: pre-line;
+}
+
+/* 노드 머리: 노드 이름, 역할, 재시작 */
+.env-head,
+.env-node {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--color-bg);
+  border-bottom: 1px solid var(--color-border);
+}
+.env-node {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3) var(--space-2) 0;
+}
+.env-node-title {
+  display: flex;
+  flex-direction: column;
+  margin-right: auto;
+}
+
+.input.is-changed {
+  border-color: var(--color-warning);
+}
+
+.env-sec h2 {
+  margin: 0;
+  font-size: var(--text-md);
+}
+.env-sec p {
+  margin: var(--space-1) 0 0;
+}
+
+/* 공통 키: 두 노드 칸을 합친 입력 하나 */
+.env-cell-span {
+  grid-column: span 2;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.env-cell-span .input {
+  max-width: 280px;
+}
+.env-diff {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.env-readonly {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.env-cell {
+  min-width: 0;
 }

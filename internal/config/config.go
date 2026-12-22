@@ -57,6 +57,7 @@ type HAConfig struct {
 	VIPIface    string
 	ScriptDir   string // VIP 제어 스크립트 임시 디렉터리
 	ScriptShell string
+	PeerAPI     string // 상대 노드 관리 API 주소 (예: http://10.0.0.2:8080). 비우면 설정 동기화를 하지 않는다
 }
 
 func NewConfiguration() (*Configuration, error) {
@@ -110,6 +111,7 @@ func initConfig(cfgFile *ini.File) *Configuration {
 	config.VIPIface = ha.Key("INTERFACE").MustString("")
 	config.ScriptDir = ha.Key("SCRIPT_DIR").MustString("script")
 	config.ScriptShell = ha.Key("SCRIPT_SHELL").MustString("/bin/sh")
+	config.PeerAPI = strings.TrimRight(ha.Key("PEER_API").MustString(""), "/")
 
 	return config
 }
