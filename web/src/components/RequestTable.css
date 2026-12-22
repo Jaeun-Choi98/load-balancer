@@ -32,3 +32,41 @@
 .req-table .num {
   text-align: right;
 }
+.req-table tbody tr:not(.req-detail) {
+  cursor: pointer;
+}
+.req-table tbody tr.is-open {
+  background: var(--color-surface);
+}
+.req-table tr.req-detail td {
+  padding: var(--space-3) var(--space-3) var(--space-4);
+  white-space: normal;
+  background: var(--color-surface);
+}
+.req-detail-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+.req-detail-body dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+}
+.req-detail-body dt {
+  color: var(--color-text-muted);
+}
+.req-detail-body dd {
+  margin: 0;
+  word-break: break-all;
+}
+.req-error {
+  flex: 1;
+  min-width: 240px;
+}
+.req-error pre {
+  margin: var(--space-1) 0 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

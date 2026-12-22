@@ -139,6 +139,8 @@ export interface TrafficState {
   flows: TrafficFlow[]
   conns: BackendConns[]
   requests: TrafficRequest[]
+  // 지난 1초 동안의 오류 요청 (최근 것부터 최대 50건, requests 와 겹칠 수 있음)
+  errors: TrafficRequest[]
 }
 
 export interface TrafficFlow {
@@ -157,6 +159,7 @@ export interface BackendConns {
 }
 
 export interface TrafficRequest {
+  id: number // 노드 프로세스 안에서 증가하는 번호
   time: string
   listener: string
   route: string

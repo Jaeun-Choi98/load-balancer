@@ -105,7 +105,7 @@ func (s *LBService) Record(r service.TrafficRecord) {
 	s.traffic.record(r)
 }
 
-func (s *LBService) RecentRequests() []event.TrafficRequest {
+func (s *LBService) RecentRequests() (requests, errors []event.TrafficRequest) {
 	return s.traffic.recentRequests()
 }
 

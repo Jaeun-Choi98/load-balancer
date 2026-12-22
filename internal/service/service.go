@@ -12,7 +12,8 @@ type LBServiceInterface interface {
 	GetSpec() *config.LBSpec
 	UpdateSpec(spec *config.LBSpec) error
 	Status() *LBStatus
-	RecentRequests() []event.TrafficRequest
+	// RecentRequests 는 최근 요청(최대 500)과 최근 오류(최대 200)를 최신 것부터 돌려준다.
+	RecentRequests() (requests, errors []event.TrafficRequest)
 	Close() error
 }
 

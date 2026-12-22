@@ -69,3 +69,19 @@
   font-size: var(--text-xs);
   fill: var(--color-danger);
 }
+
+/* 눌러서 최근 요청을 거를 수 있는 노드 */
+.flow-node.is-pickable {
+  cursor: pointer;
+}
+.flow-node.is-pickable:hover rect {
+  stroke: var(--color-text-muted);
+}
+.flow-node.is-pickable:focus-visible {
+  outline: none;
+}
+.flow-node.is-pickable:focus-visible rect,
+.flow-node.is-selected rect {
+  stroke: var(--color-text);
+  stroke-width: 2.5;
+}

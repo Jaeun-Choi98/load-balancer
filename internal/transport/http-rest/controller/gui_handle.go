@@ -58,9 +58,10 @@ func (c *Controller) setSessionCookie(ctx *gin.Context, token string, maxAge int
 	})
 }
 
-// HandleGetTraffic 은 최근 요청(최신 것부터)을 돌려준다. 이후 변화는 SSE "traffic" 이벤트로 받는다.
+// HandleGetTraffic 은 최근 요청과 최근 오류(최신 것부터)를 돌려준다. 이후 변화는 SSE "traffic" 이벤트로 받는다.
 func (c *Controller) HandleGetTraffic(ctx *gin.Context) {
-	ctx.JSON(http.StatusOK, response.SUCCESS.Add(gin.H{"requests": c.LBService.RecentRequests()}))
+	requests, errors := c.LBService.RecentRequests()
+	ctx.JSON(http.StatusOK, response.SUCCESS.Add(gin.H{"requests": requests, "errors": errors}))
 }
 
 func (c *Controller) HandleGetEnv(ctx *gin.Context) {

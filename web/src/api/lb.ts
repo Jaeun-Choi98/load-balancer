@@ -10,7 +10,7 @@ export const getConfig = () => request<LBSpec>('GET', '/api/config')
 export const putConfig = (spec: LBSpec) => request<ConfigSaveResult>('PUT', '/api/config', spec)
 export const pushConfig = () => request<null>('POST', '/api/config/push')
 
-export const getTraffic = () => request<{ requests: TrafficRequest[] }>('GET', '/api/traffic')
+export const getTraffic = () => request<{ requests: TrafficRequest[]; errors: TrafficRequest[] }>('GET', '/api/traffic')
 
 export const getEnv = () => request<EnvFile>('GET', '/api/env')
 // 두 노드 env.ini 를 함께 저장한다 (양쪽 검사 후). null 인 쪽은 저장하지 않는다

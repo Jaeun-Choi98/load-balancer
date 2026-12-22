@@ -295,18 +295,22 @@ RouteSpec
 
 ### GET /api/traffic
 
-최근 요청(L4 는 연결)을 최신 것부터 최대 100건 돌려줍니다. 이후 변화는 SSE `traffic` 이벤트로 받습니다.
+최근 요청(L4 는 연결)과 최근 오류를 최신 것부터 돌려줍니다. 이후 변화는 SSE `traffic` 이벤트로 받습니다. 기록은 메모리에만 있어 재시작하면 지워집니다.
 
 응답 `data`
 
 ```json
-{ "requests": [ /* TrafficRequest */ ] }
+{ "requests": [ /* TrafficRequest, 최대 500건 */ ], "errors": [ /* TrafficRequest, 최대 200건 */ ] }
 ```
+
+- `errors` 는 실패한 요청(`error` 가 있거나 `status >= 500`)만 따로 보관합니다. 성공 요청이 많아도 밀려나지 않습니다.
+- 같은 요청이 `requests` 와 `errors` 에 함께 있을 수 있습니다 (`id` 가 같음).
 
 TrafficRequest
 
 | 필드 | 타입 | 설명 |
 | --- | --- | --- |
+| `id` | number | 이 노드 프로세스 안에서 1씩 증가하는 번호. 재시작하면 1부터 다시 시작 |
 | `time` | string | 요청(연결) 시작 시각 |
 | `listener` | string | 리스너 이름 |
 | `route` | string | 일치한 규칙 `host + pathPrefix` (예: `/api/`, `api.example.com/v1/`). L4 와 규칙 없음은 `""` |
@@ -467,7 +471,7 @@ env.ini 의 값을 바꿔 저장합니다. **재시작 후 적용**됩니다.
 
 ```
 event: traffic
-data: {"time":"2026-12-08 13:50:05","flows":[...],"conns":[...],"requests":[...]}
+data: {"time":"2026-12-08 13:50:05","flows":[...],"conns":[...],"requests":[...],"errors":[...]}
 ```
 
 `data` 는 한 줄 JSON 입니다. 연결 직후 오는 `connect` 이벤트는 연결 확인용이며 `data` 가 JSON 이 아니므로 무시합니다.
@@ -490,6 +494,7 @@ TrafficState
 | `flows[].errors` | 그중 실패 또는 5xx 응답 수 |
 | `conns[]` | 백엔드별 현재 연결 수 `{pool, address, active}` |
 | `requests[]` | 지난 1초 동안의 요청, 최신 것부터 최대 20건 (TrafficRequest) |
+| `errors[]` | 지난 1초 동안의 오류 요청, 최신 것부터 최대 50건 (TrafficRequest). `requests` 와 겹칠 수 있음 |
 
 HAState
 

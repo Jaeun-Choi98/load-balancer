@@ -69,6 +69,9 @@ type HAService struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
+	// wake 는 상대의 역할/우선순위가 바뀐 하트비트를 받으면 다음 주기를 기다리지 않고 바로 판단하게 한다.
+	// (상대가 종료하며 보낸 알림을 받고 즉시 이어받아, 상대가 빨리 다시 켜져도 Active 공백이 생기지 않게)
+	wake chan struct{}
 
 	ep     *udpnet.Endpoint
 	prober *udpnet.Prober
@@ -90,6 +93,7 @@ func NewHAService(cfg *config.Configuration, lb *lbservice.LBService) (*HAServic
 		ctx:      ctx,
 		cancel:   cancel,
 		done:     make(chan struct{}),
+		wake:     make(chan struct{}, 1),
 		role:     service.RoleStandby,
 		since:    time.Now(),
 	}
@@ -187,6 +191,7 @@ func (h *HAService) Start() {
 		case <-h.ctx.Done():
 			return
 		case <-ticker.C:
+		case <-h.wake:
 		}
 	}
 }
@@ -321,8 +326,16 @@ func (h *HAService) handlePacket(data []byte, src *net.UDPAddr) {
 	}
 
 	h.mu.Lock()
+	prev := h.peer
 	h.peer = p
 	h.mu.Unlock()
+
+	if prev.role != p.role || prev.priority != p.priority || prev.nodeId != p.nodeId {
+		select {
+		case h.wake <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // setVIP 는 VIP 를 인터페이스에 추가(up=true, 이어서 GARP 전송)하거나 제거한다.

@@ -31,6 +31,7 @@ type TrafficState struct {
 	Flows    []TrafficFlow    `json:"flows"`    // 지난 1초 동안 경로별 요청(L4 는 연결) 수
 	Conns    []BackendConns   `json:"conns"`    // 백엔드별 현재 연결 수
 	Requests []TrafficRequest `json:"requests"` // 지난 1초 동안의 요청 (최근 것부터 최대 20건)
+	Errors   []TrafficRequest `json:"errors"`   // 지난 1초 동안의 오류 요청 (최근 것부터 최대 50건). Requests 와 겹칠 수 있다
 }
 
 // TrafficFlow 는 리스너 → 규칙 → 풀 → 백엔드 경로 하나의 집계다.
@@ -51,6 +52,7 @@ type BackendConns struct {
 }
 
 type TrafficRequest struct {
+	ID        uint64  `json:"id"` // 프로세스 안에서 증가하는 번호 (화면에서 목록 key, 중복 제거에 사용)
 	Time      string  `json:"time"`
 	Listener  string  `json:"listener"`
 	Route     string  `json:"route"`

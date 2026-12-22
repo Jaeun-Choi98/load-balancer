@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, type KeyboardEvent } from 'react'
 import type { LBSpec, Status, TrafficFlow, TrafficRequest, TrafficState } from '../api/types'
 import { entryAddress, formatNumber, routeKey } from '../utils/format'
 import './FlowDiagram.css'
@@ -7,6 +7,7 @@ import './FlowDiagram.css'
  * 트래픽 흐름도: VIP:포트(리스너) → 규칙(L7) → 풀 → 백엔드
  * 선 굵기는 지난 1초 동안의 요청 수(L4 는 새 연결 수)다.
  * highlight 가 있으면 그 요청이 지나간 경로를 진하게 표시한다.
+ * 리스너/풀/백엔드를 누르면 onFilter 로 알린다 (최근 요청 목록 필터). 같은 것을 다시 누르면 해제한다.
  */
 
 const COL_X = [16, 266, 516, 746] // 리스너, 규칙, 풀, 백엔드
@@ -17,12 +18,42 @@ const GROUP_GAP = 14 // 리스너/풀 묶음 사이 간격
 const PAD = 16
 const WIDTH = COL_X[3] + NODE_W[3] + PAD
 
+// FlowFilter 는 흐름도에서 고른 노드다. 빈 값은 조건 없음
+export interface FlowFilter {
+  listener: string
+  pool: string
+  backend: string
+}
+
+export const emptyFlowFilter: FlowFilter = { listener: '', pool: '', backend: '' }
+
 interface Props {
   spec: LBSpec
   status: Status | null
   traffic: TrafficState | null
   highlight: TrafficRequest | null
+  filter: FlowFilter
+  onFilter: (f: FlowFilter) => void
 }
+
+// 노드를 눌렀을 때의 필터 (규칙 노드는 필터 대상이 아니다)
+function filterOf(n: DiagramNode): FlowFilter | null {
+  const key = n.id.slice(2)
+  switch (n.kind) {
+    case 'listener':
+      return { ...emptyFlowFilter, listener: key }
+    case 'pool':
+      return { ...emptyFlowFilter, pool: key }
+    case 'backend': {
+      const i = key.indexOf('|')
+      return { ...emptyFlowFilter, pool: key.slice(0, i), backend: key.slice(i + 1) }
+    }
+    default:
+      return null
+  }
+}
+
+const sameFilter = (a: FlowFilter, b: FlowFilter) => a.listener === b.listener && a.pool === b.pool && a.backend === b.backend
 
 type NodeKind = 'listener' | 'route' | 'pool' | 'backend'
 
@@ -55,7 +86,7 @@ const rate = (n: number) => `${formatNumber(n)}/s`
 // 글자 수로 자른다 (SVG text 는 말줄임을 지원하지 않는다). 전체 값은 <title> 로 보여준다
 const clip = (s: string, max: number) => (s.length > max ? s.slice(0, max - 1) + '…' : s)
 
-export function FlowDiagram({ spec, status, traffic, highlight }: Props) {
+export function FlowDiagram({ spec, status, traffic, highlight, filter, onFilter }: Props) {
   const { nodes, edges, height } = useMemo(() => layout(spec, status, traffic), [spec, status, traffic])
 
   const onPath = useMemo(() => (highlight ? pathIds(highlight) : null), [highlight])
@@ -98,12 +129,30 @@ export function FlowDiagram({ spec, status, traffic, highlight }: Props) {
           const hl = onPath?.has(n.id) ?? false
           const top = n.y - NODE_H / 2
           const textX = n.x + (n.dot ? 24 : 12)
+          const f = filterOf(n)
+          const selected = f !== null && sameFilter(f, filter)
+          const pick = () => f && onFilter(selected ? emptyFlowFilter : f)
           return (
             <g
               key={n.id}
-              className={`flow-node kind-${n.kind}${n.dim ? ' is-dim' : ''}${hl ? ' is-hl' : ''}${onPath && !hl ? ' is-faded' : ''}`}
+              className={`flow-node kind-${n.kind}${n.dim ? ' is-dim' : ''}${hl ? ' is-hl' : ''}${onPath && !hl ? ' is-faded' : ''}${f ? ' is-pickable' : ''}${selected ? ' is-selected' : ''}`}
+              {...(f
+                ? {
+                    role: 'button',
+                    tabIndex: 0,
+                    'aria-pressed': selected,
+                    'aria-label': `${n.title} 요청만 보기`,
+                    onClick: pick,
+                    onKeyDown: (e: KeyboardEvent) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        pick()
+                      }
+                    },
+                  }
+                : {})}
             >
-              <title>{`${n.title}\n${n.sub}${n.badge ? `\n${n.badge}` : ''}`}</title>
+              <title>{`${n.title}\n${n.sub}${n.badge ? `\n${n.badge}` : ''}${f ? `\n누르면 최근 요청을 이 ${n.kind === 'listener' ? '리스너' : n.kind === 'pool' ? '풀' : '백엔드'}로 거릅니다` : ''}`}</title>
               <rect x={n.x} y={top} width={n.w} height={NODE_H} rx={6} />
               {n.dot && <circle className={`flow-dot ${n.dot}`} cx={n.x + 13} cy={top + 16} r={4} />}
               <text className="flow-title" x={textX} y={top + 20}>
